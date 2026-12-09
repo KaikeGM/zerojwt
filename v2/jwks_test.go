@@ -30,10 +30,11 @@ func TestJWKS_ParseAndRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	xBytes := ecPriv.X.Bytes()
-	yBytes := ecPriv.Y.Bytes()
-	b64X := base64.RawURLEncoding.EncodeToString(xBytes)
-	b64Y := base64.RawURLEncoding.EncodeToString(yBytes)
+	var xBytes, yBytes [32]byte
+	ecPriv.X.FillBytes(xBytes[:])
+	ecPriv.Y.FillBytes(yBytes[:])
+	b64X := base64.RawURLEncoding.EncodeToString(xBytes[:])
+	b64Y := base64.RawURLEncoding.EncodeToString(yBytes[:])
 
 	// Valid JWKS with all types
 	jwksJSON := fmt.Sprintf(`{
