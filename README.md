@@ -3,6 +3,7 @@
 **English** | [Português](README_pt-BR.md)
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/KaikeGM/zerojwt.svg)](https://pkg.go.dev/github.com/KaikeGM/zerojwt)
+[![CI](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml/badge.svg)](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml)
 [![Go Report Card](https://goreportcard.com/badge/github.com/KaikeGM/zerojwt)](https://goreportcard.com/report/github.com/KaikeGM/zerojwt)
 [![Coverage](https://img.shields.io/badge/coverage-100.0%25-brightgreen.svg)](https://github.com/KaikeGM/zerojwt)
 [![Allocations](https://img.shields.io/badge/allocations-0_B%2Fop-blue.svg)](https://github.com/KaikeGM/zerojwt)
@@ -14,9 +15,9 @@
 Born out of **PR #48 (`go-gnet-kaikegm`)** in *The $12 Server Challenge* — where a single OS thread sustained **300,000 concurrent keep-alive connections** and **35,577 req/s** — `zerojwt` eliminates the reflection, `encoding/json` dynamic map allocations, and Garbage Collector (GC) pressure of traditional Go JWT packages while delivering complete, industrial-grade capabilities.
 
 > [!IMPORTANT]
-> **🚀 `zerojwt v2.3.1` is now available!**
-> Full support for **`RS256` (RSA 2048–4096 bits)**, **`ES384` (P-384)**, **`ES512` (P-521)**, **native RFC 7517/7518 JWKS parser** for RSA and EC, unified 1016-byte OIDC claims, ergonomic `v.VerifyNow`, turnkey ForwardAuth, lock-free key rotation, and event-driven network primitives (`VerifySplit`, `WorkerScratchGroup`, `SignToIOV`).
-> 👉 **[Go to zerojwt v2 Documentation & Quickstart](v2/README.md)** | **[Release Notes](CHANGELOG.md#v231---2026-10-24)**
+> **🚀 `zerojwt v2.4.0` is now available!**
+> Full support for **`RS256`/`RS384`/`RS512` and RSA-PSS (`PS256`/`PS384`/`PS512`)**, **`ES256`/`ES384`/`ES512`**, **`Options.ExpectedType` (RFC 9068 / RFC 8725)**, **strict RFC 8259/7515/7517 security hardening**, **configurable `MiddlewareOptions` (`ProtectFuncWithOptions`, `MiddlewareWithOptions`)**, **zero-alloc `IterNow`/`IterString*`/`IterBearerStringNow`**, **`SignBuilder` extensions (`SetClaimFloat`, `SetClaimStrings`, `SetAudiences`, `SignToIOV`)**, and **canonical header & integer timestamp fast-paths**.
+> 👉 **[Go to zerojwt v2 Documentation & Quickstart](v2/README.md)** | **[Release Notes](CHANGELOG.md#v240---2026-12-09)**
 
 ---
 

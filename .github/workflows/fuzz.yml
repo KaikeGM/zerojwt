@@ -14,15 +14,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
-          go-version: '1.24.x'
+          go-version: '1.27.x'
+          cache: false
 
       - name: Fuzz Root Verifier (5m)
         run: go test -fuzz=FuzzVerify -fuzztime=5m .
+
+      - name: Fuzz v2 Verifier (5m)
+        working-directory: ./v2
+        run: go test -fuzz=FuzzVerify -fuzztime=5m .
+
+      - name: Fuzz v2 Split Verifier (5m)
+        working-directory: ./v2
+        run: go test -fuzz=FuzzVerifySplit -fuzztime=5m .
+
+      - name: Fuzz v2 JWKS Parser (5m)
+        working-directory: ./v2
+        run: go test -fuzz=FuzzParseJWKS -fuzztime=5m .
 
       - name: Fuzz v2 Header Validation (5m)
         working-directory: ./v2

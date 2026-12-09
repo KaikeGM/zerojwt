@@ -24,12 +24,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go ${{ matrix.go-version }}
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ matrix.go-version }}
+          cache: false
 
       - name: Run Static Analysis (go vet)
         run: |
@@ -52,11 +53,11 @@ jobs:
           (cd v2 && go test -bench=. -benchmem ./...)
 
   test-linux-arm64:
-    name: Test (Linux arm64, Go 1.23)
+    name: Test (Linux arm64, Go 1.27)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -75,12 +76,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.27.x'
+          cache: false
+
+      - name: Verify Changelog Parity (CHANGELOG.md <-> v2/CHANGELOG.md)
+        shell: bash
+        run: |
+          if ! diff -u CHANGELOG.md v2/CHANGELOG.md; then
+            echo "ERROR: CHANGELOG.md and v2/CHANGELOG.md have drifted out of sync!"
+            exit 1
+          fi
+          echo "SUCCESS: CHANGELOG.md and v2/CHANGELOG.md are synchronized."
 
       - name: Verify Code Formatting (gofmt)
         shell: bash
@@ -131,3 +142,28 @@ jobs:
             coverage_v1.out
             v2/coverage_v2.out
           retention-days: 14
+
+  submodules:
+    name: Submodules Verification (examples/gnet & benchmarks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          cache: false
+
+      - name: Verify examples/gnet
+        working-directory: ./examples/gnet
+        run: |
+          go vet ./...
+          go test -v -race ./...
+
+      - name: Verify benchmarks
+        working-directory: ./benchmarks
+        run: |
+          go vet ./...
+          go test -v ./...

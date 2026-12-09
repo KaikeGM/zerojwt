@@ -54,7 +54,7 @@ Verify that your changes introduce zero regressions in throughput and zero heap 
 
 ```bash
 cd v2
-go test -bench=. -benchmem -run=^#
+go test -bench=. -benchmem -run=^$
 ```
 
 Ensure allocations remain `0 allocs/op` for all `*WithScratch` benchmarks.
@@ -65,8 +65,11 @@ If you modify `scanner.go`, `jwt.go`, or any decoding routine, run the fuzz test
 
 ```bash
 cd v2
-go test -fuzz=FuzzScanner -fuzztime=1m ./...
+go test -fuzz=FuzzScannerDifferential -fuzztime=1m ./...
 go test -fuzz=FuzzHeaderValidation -fuzztime=1m ./...
+go test -fuzz=FuzzVerify -fuzztime=1m ./...
+go test -fuzz=FuzzVerifySplit -fuzztime=1m ./...
+go test -fuzz=FuzzParseJWKS -fuzztime=1m ./...
 ```
 
 ### Formatting and Linting

@@ -5,6 +5,54 @@ All notable changes to `zerojwt` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v2.4.0] - 2026-12-09
+
+### Security & RFC Compliance
+- **JSON-Escaped Key Bypass & Strict RFC 8259 Grammar Hardening (`v2/jwt.go`, `v2/jwks.go`, `v2/scanner.go`):**
+  - Prevented JSON-escaped keys (such as `\u0063rit`, `\u0061lg`, `\u0065xp`, `\u006ebf`, `\u0075se`, `\u006bey_ops`) from bypassing security and duplicate checks across `validateHeader`, `validatePayloadClaims`, `parseStandardClaims`, `matchAudienceClaim`, and `ParseJWKS`.
+  - Enforced strict RFC 8259 comma and separator syntax across `parseStandardClaims`, `validatePayloadClaims`, and `matchAudienceClaim`, and checked `NextJSONProp` status in `ParseJWKS` so truncated or malformed JWK objects fail closed.
+  - Fixed `equalJSONStringEscaped` fixed 1024-byte stack truncation when `Options.MaxPayloadSize > 1024`.
+- **NumericDate, Leeway & Iterator Validation Hardening (`v2/scanner.go`, `v2/jwt.go`):**
+  - Hardened `ParseJSONNumber` against `uint64` / `int` exponent overflow and out-of-range `NumericDate` values.
+  - Rejected negative `Options.Leeway` values at configuration time (`ErrInvalidConfig`).
+  - Aligned `validatePayloadClaims` (`VerifyAndIterate` / `Iter*`) type and duplicate checks for `iat`, `sub`, and `jti` with `parseStandardClaims`.
+- **Strict JWK `alg` Binding & Mixed-Algorithm JWKS Filtering (`RFC 7517 §4.4`, `v2/jwt.go`, `v2/jwks.go`):**
+  - Added optional `Key.Algorithm` populated from JWK `"alg"` in `ParseJWKS`, enforcing `k.Algorithm == "" || k.Algorithm == v.alg` in `validateKeysList` and filtering compatible keys in `UpdateKeysFromJWKS` (failing closed if no compatible keys match).
+
+### Added
+- **Extended RSA & RSA-PSS Algorithm Suite (`RFC 7518 §3.3 & §3.5`, `v2/jwt.go`, `v2/split.go`, `v2/jwks.go`, `v2/iov.go`):**
+  - Added `AlgRS384`, `AlgRS512`, `AlgPS256`, `AlgPS384`, and `AlgPS512` across verification, signing, `VerifySplit`, `SignToIOV`, and `ParseJWKS` (enforcing `rsa.PSSSaltLengthEqualsHash` per RFC 7518 §3.5).
+- **Explicit `typ` Header Validation (`RFC 9068` / `RFC 8725 §3.11`, `v2/jwt.go`):**
+  - Added `Options.ExpectedType` supporting case-insensitive matching with optional `"application/"` media-type prefix stripping per RFC 7515 §4.1.9 (enabling `"at+jwt"`, `"logout+jwt"`, `"dpop+jwt"`, and `"application/jwt"`).
+- **Configurable HTTP Middleware (`v2/middleware.go`):**
+  - Added `MiddlewareOptions`, `ProtectFuncWithOptions`, and `MiddlewareWithOptions` (supporting custom headers, cookies, `WWW-Authenticate` headers, and custom `OnError` hooks while preserving `0 B/op, 0 allocs/op` on `ProtectFuncWithOptions`), plus `OnError` on `ForwardAuthOptions`.
+- **Ergonomic Zero-Alloc Iterator Helpers (`v2/iter.go`):**
+  - Added `IterNow`, `IterString`, `IterStringNow`, and `IterBearerStringNow` for allocation-free custom-claim iteration in HTTP handlers.
+- **`SignBuilder` Extensions (`v2/builder.go`):**
+  - Added `SetClaimFloat`, `SetClaimStrings`, `SetAudiences` (RFC 7519 array `aud`), and `SignToIOV`, with capacity checks avoiding transient heap growth on oversized-payload errors.
+- **`pkg.go.dev` Package Synopsis, Runnable Examples & Expanded v2 Fuzzing (`v2/doc.go`, `v2/example_test.go`, `v2/fuzz_test.go`):**
+  - Added package-level Go documentation (`v2/doc.go`) and runnable `Example*` suite (`v2/example_test.go`) for `pkg.go.dev/github.com/KaikeGM/zerojwt/v2`.
+  - Added v2 fuzz targets `FuzzVerify`, `FuzzVerifySplit`, and `FuzzParseJWKS`.
+
+### Performance & Memory
+- **Canonical Header & Integer Timestamp Fast-Paths (`v2/jwt.go`, `v2/scanner.go`):**
+  - Added canonical pre-encoded header fast-path (when `ActiveKeyID == ""`) and integer-digit fast-path for `exp`/`nbf`/`iat` timestamps with `ParseNumeric` fallback for fractional values.
+- **Streaming Asymmetric Hasher Reuse (`v2/jwt.go`, `v2/split.go`, `v2/iov.go`):**
+  - Reused `Scratch.mac` as a streaming SHA hasher for asymmetric `VerifySplit` and `SignToIOV`, eliminating per-call hasher heap allocations and split signing-input copies.
+- **`WorkerScratchGroup` & `Verifier` Layout Fixes (`v2/worker.go`, `v2/jwt.go`):**
+  - Fixed `WorkerScratchGroup` double-allocation via in-place `initScratch`, corrected cache-line padding formula `(64 - size%64) % 64`, and packed `Verifier` boolean fields.
+
+### CI/CD, Benchmarks & Documentation
+- **Modernized GitHub Actions Workflows (`.github/workflows/ci.yml`, `.github/workflows/fuzz.yml`):**
+  - Upgraded to Node 24 compatible actions (`actions/checkout@v5`, `actions/setup-go@v6` with `cache: false` on zero-dependency root/`v2` jobs), corrected the Linux ARM64 job label (`Go 1.27`), aligned `fuzz.yml` to Go `1.27.x` with new v2 fuzz targets, and added CI verification for `examples/gnet`, `benchmarks`, and `CHANGELOG.md` ↔ `v2/CHANGELOG.md` parity.
+- **Benchmarks Alignment (`benchmarks/benchmarks_test.go`):**
+  - Aligned all `zerojwt` benchmark comparisons to `github.com/KaikeGM/zerojwt/v2` and removed inconsistent per-iteration `time.Now().Unix()` calls.
+- **Documentation & Policy Hygiene (`README.md`, `README_pt-BR.md`, `v2/README.md`, `v2/README_pt-BR.md`, `SECURITY.md`, `CONTRIBUTING.md`):**
+  - Updated root announcement banners to `v2.4.0` and `SECURITY.md` supported versions to `2.4.x`.
+  - Fixed the non-compiling `ProtectFunc` snippet, added `ErrInvalidJWKS` to the Sentinel Errors table, updated `VerifyBearerStringNow` examples, replaced dead `#` badge links, clarified Go `-pgo=auto` behavior for downstream `package main` binaries, and fixed `-run=^$` in `CONTRIBUTING.md`.
+
+---
+
 ## [v2.3.3] - 2026-10-28
 
 ### Security & Compliance

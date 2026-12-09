@@ -6,8 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KaikeGM/zerojwt"
-	zerojwtv2 "github.com/KaikeGM/zerojwt/v2"
+	zerojwt "github.com/KaikeGM/zerojwt/v2"
 	golangjwt "github.com/golang-jwt/jwt/v5"
 	katarasjwt "github.com/kataras/jwt"
 	"github.com/lestrrat-go/jwx/v2/jwa"
@@ -33,16 +32,26 @@ type katarasClaims struct {
 // ---------------------------------------------------------------------------
 
 func BenchmarkVerify_ZeroJWT_SingleThread(b *testing.B) {
-	v := zerojwt.NewVerifier(benchmarkSecret)
+	v, err := zerojwt.New(benchmarkSecret)
+	if err != nil {
+		b.Fatal(err)
+	}
 	st := v.NewScratch()
 	now := time.Now().Unix()
-	tok := v.SignClaims(nil, []byte("12345"), []byte("golden_ember_1"), now, now+3600)
+	tok, err := v.SignClaims(nil, zerojwt.StandardClaims{
+		Subject:   "12345",
+		Username:  "golden_ember_1",
+		IssuedAt:  now,
+		ExpiresAt: now + 3600,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
 	var claims zerojwt.Claims
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		now := time.Now().Unix()
 		if err := v.VerifyWithScratch(tok, now, &claims, st); err != nil {
 			b.Fatal(err)
 		}
@@ -50,15 +59,25 @@ func BenchmarkVerify_ZeroJWT_SingleThread(b *testing.B) {
 }
 
 func BenchmarkVerify_ZeroJWT_Pool(b *testing.B) {
-	v := zerojwt.NewVerifier(benchmarkSecret)
+	v, err := zerojwt.New(benchmarkSecret)
+	if err != nil {
+		b.Fatal(err)
+	}
 	now := time.Now().Unix()
-	tok := v.SignClaims(nil, []byte("12345"), []byte("golden_ember_1"), now, now+3600)
+	tok, err := v.SignClaims(nil, zerojwt.StandardClaims{
+		Subject:   "12345",
+		Username:  "golden_ember_1",
+		IssuedAt:  now,
+		ExpiresAt: now + 3600,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
 	var claims zerojwt.Claims
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		now := time.Now().Unix()
 		if err := v.Verify(tok, now, &claims); err != nil {
 			b.Fatal(err)
 		}
@@ -152,16 +171,26 @@ func BenchmarkVerify_JWX(b *testing.B) {
 // ---------------------------------------------------------------------------
 
 func BenchmarkVerifyParallel_ZeroJWT(b *testing.B) {
-	v := zerojwt.NewVerifier(benchmarkSecret)
+	v, err := zerojwt.New(benchmarkSecret)
+	if err != nil {
+		b.Fatal(err)
+	}
 	now := time.Now().Unix()
-	tok := v.SignClaims(nil, []byte("12345"), []byte("golden_ember_1"), now, now+3600)
+	tok, err := v.SignClaims(nil, zerojwt.StandardClaims{
+		Subject:   "12345",
+		Username:  "golden_ember_1",
+		IssuedAt:  now,
+		ExpiresAt: now + 3600,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		var claims zerojwt.Claims
 		for pb.Next() {
-			now := time.Now().Unix()
 			if err := v.Verify(tok, now, &claims); err != nil {
 				b.Fatal(err)
 			}
@@ -262,30 +291,41 @@ func BenchmarkVerifyParallel_JWX(b *testing.B) {
 // ---------------------------------------------------------------------------
 
 func BenchmarkSign_ZeroJWT_SignClaims(b *testing.B) {
-	v := zerojwt.NewVerifier(benchmarkSecret)
+	v, err := zerojwt.New(benchmarkSecret)
+	if err != nil {
+		b.Fatal(err)
+	}
 	now := time.Now().Unix()
-	sub := []byte("12345")
-	user := []byte("golden_ember_1")
+	claims := zerojwt.StandardClaims{
+		Subject:   "12345",
+		Username:  "golden_ember_1",
+		IssuedAt:  now,
+		ExpiresAt: now + 3600,
+	}
 	var dst [512]byte
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = v.SignClaims(dst[:0], sub, user, now, now+3600)
+		if _, err := v.SignClaims(dst[:0], claims); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkSign_ZeroJWT_SignBuilder(b *testing.B) {
-	v := zerojwt.NewVerifier(benchmarkSecret)
+	v, err := zerojwt.New(benchmarkSecret)
+	if err != nil {
+		b.Fatal(err)
+	}
 	now := time.Now().Unix()
-	sub := []byte("12345")
 	var dst [512]byte
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		sb := v.NewSigner(dst[:0])
-		sb.SetSubject(sub).
+		sb.SetSubject("12345").
 			SetClaimString("user", "golden_ember_1").
 			SetIssuedAt(now).
 			SetExpiresAt(now + 3600)
@@ -360,10 +400,21 @@ func BenchmarkSign_JWX(b *testing.B) {
 
 func TestCompetitorsCompatibility(t *testing.T) {
 	now := time.Now().Unix()
-	v := zerojwt.NewVerifier(benchmarkSecret)
-	tokZero := v.SignClaims(nil, []byte("12345"), []byte("golden_ember_1"), now, now+3600)
+	v, err := zerojwt.New(benchmarkSecret)
+	if err != nil {
+		t.Fatalf("zerojwt.New failed: %v", err)
+	}
+	tokZero, err := v.SignClaims(nil, zerojwt.StandardClaims{
+		Subject:   "12345",
+		Username:  "golden_ember_1",
+		IssuedAt:  now,
+		ExpiresAt: now + 3600,
+	})
+	if err != nil {
+		t.Fatalf("zerojwt SignClaims failed: %v", err)
+	}
 
-	// Verify zerojwt token with zerojwt
+	// Verify zerojwt/v2 token with zerojwt/v2
 	var claimsZero zerojwt.Claims
 	if err := v.Verify(tokZero, now, &claimsZero); err != nil {
 		t.Fatalf("zerojwt verify failed: %v", err)
@@ -401,19 +452,26 @@ func TestCompetitorsCompatibility(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. zerojwt/v2 High-Performance Ergonomics (VerifyNow, VerifyStringNow)
+// 4. zerojwt/v2 High-Performance Ergonomics (VerifyNow, VerifyStringNow)
 // ---------------------------------------------------------------------------
 
 func BenchmarkVerify_ZeroJWT_V2_SingleThread(b *testing.B) {
-	v, _ := zerojwtv2.New(benchmarkSecret)
+	v, err := zerojwt.New(benchmarkSecret)
+	if err != nil {
+		b.Fatal(err)
+	}
 	st := v.NewScratch()
 	now := time.Now().Unix()
-	tok, _ := v.SignClaims(nil, zerojwtv2.StandardClaims{
+	tok, err := v.SignClaims(nil, zerojwt.StandardClaims{
 		Subject:   "12345",
 		Username:  "golden_ember_1",
+		IssuedAt:  now,
 		ExpiresAt: now + 3600,
 	})
-	var claims zerojwtv2.Claims
+	if err != nil {
+		b.Fatal(err)
+	}
+	var claims zerojwt.Claims
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -425,14 +483,21 @@ func BenchmarkVerify_ZeroJWT_V2_SingleThread(b *testing.B) {
 }
 
 func BenchmarkVerify_ZeroJWT_V2_VerifyNow(b *testing.B) {
-	v, _ := zerojwtv2.New(benchmarkSecret)
+	v, err := zerojwt.New(benchmarkSecret)
+	if err != nil {
+		b.Fatal(err)
+	}
 	now := time.Now().Unix()
-	tok, _ := v.SignClaims(nil, zerojwtv2.StandardClaims{
+	tok, err := v.SignClaims(nil, zerojwt.StandardClaims{
 		Subject:   "12345",
 		Username:  "golden_ember_1",
+		IssuedAt:  now,
 		ExpiresAt: now + 3600,
 	})
-	var claims zerojwtv2.Claims
+	if err != nil {
+		b.Fatal(err)
+	}
+	var claims zerojwt.Claims
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -444,15 +509,22 @@ func BenchmarkVerify_ZeroJWT_V2_VerifyNow(b *testing.B) {
 }
 
 func BenchmarkVerify_ZeroJWT_V2_VerifyStringNow(b *testing.B) {
-	v, _ := zerojwtv2.New(benchmarkSecret)
+	v, err := zerojwt.New(benchmarkSecret)
+	if err != nil {
+		b.Fatal(err)
+	}
 	now := time.Now().Unix()
-	tokBytes, _ := v.SignClaims(nil, zerojwtv2.StandardClaims{
+	tokBytes, err := v.SignClaims(nil, zerojwt.StandardClaims{
 		Subject:   "12345",
 		Username:  "golden_ember_1",
+		IssuedAt:  now,
 		ExpiresAt: now + 3600,
 	})
+	if err != nil {
+		b.Fatal(err)
+	}
 	tokStr := string(tokBytes)
-	var claims zerojwtv2.Claims
+	var claims zerojwt.Claims
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -464,7 +536,7 @@ func BenchmarkVerify_ZeroJWT_V2_VerifyStringNow(b *testing.B) {
 }
 
 // ---------------------------------------------------------------------------
-// 8. RS256 Benchmarks (zerojwt/v2 vs golang-jwt/jwt/v5 vs lestrrat-go/jwx/v2)
+// 5. RS256 Benchmarks (zerojwt/v2 vs golang-jwt/jwt/v5 vs lestrrat-go/jwx/v2)
 // ---------------------------------------------------------------------------
 
 var (
@@ -473,20 +545,21 @@ var (
 )
 
 func BenchmarkRS256_ZeroJWT_V2(b *testing.B) {
-	v, err := zerojwtv2.NewRS256Verifier(rsaPubKey, rsaPrivKey)
+	v, err := zerojwt.NewRS256Verifier(rsaPubKey, rsaPrivKey)
 	if err != nil {
 		b.Fatal(err)
 	}
 	now := time.Now().Unix()
-	tok, err := v.SignClaims(nil, zerojwtv2.StandardClaims{
+	tok, err := v.SignClaims(nil, zerojwt.StandardClaims{
 		Subject:   "12345",
 		Username:  "golden_ember_1",
+		IssuedAt:  now,
 		ExpiresAt: now + 3600,
 	})
 	if err != nil {
 		b.Fatal(err)
 	}
-	var claims zerojwtv2.Claims
+	var claims zerojwt.Claims
 	st := v.NewScratch()
 
 	b.ReportAllocs()

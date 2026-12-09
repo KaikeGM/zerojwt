@@ -5,8 +5,9 @@
 Assinatura, verificação e streaming de propriedades JSON de JWT de ultra-alta performance e zero alocações em Go 1.23+.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/KaikeGM/zerojwt/v2.svg)](https://pkg.go.dev/github.com/KaikeGM/zerojwt/v2)
-[![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)](#)
-[![Allocations: 0](https://img.shields.io/badge/allocations-0_allocs%2Fop-blue.svg)](#)
+[![CI](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml/badge.svg)](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml)
+[![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml)
+[![Allocations: 0](https://img.shields.io/badge/allocations-0_allocs%2Fop-blue.svg)](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml)
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/KaikeGM/badge.svg)](https://hub.xerj.org/contributors/KaikeGM)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](../LICENSE)
 
@@ -133,6 +134,8 @@ Qualquer desenvolvedor pode reproduzir a suíte comparativa contra `golang-jwt/j
 ```bash
 cd benchmarks && go test -bench=. -benchmem
 ```
+
+> **Nota:** O módulo isolado `benchmarks/` exige Go 1.27 devido a dependências de terceiros dos concorrentes (`kataras/jwt v0.3.0`), enquanto o próprio `zerojwt/v2` possui zero dependências externas e suporta **Go 1.23.0+**.
 
 ---
 
@@ -563,9 +566,11 @@ Passa a struct `*Claims` alocada na pilha diretamente para o manipulador com **0
 
 ```go
 http.HandleFunc("/api/profile", v.ProtectFunc(func(w http.ResponseWriter, r *http.Request, claims *zerojwt.Claims) {
-    w.Write([]byte("Olá, " + claims.Subject()))
+    w.Write([]byte("Olá, " + string(claims.Subject())))
 }))
 ```
+
+Para extração customizada via cabeçalho/cookie, cabeçalhos `WWW-Authenticate` ou tratadores de erro JSON (`OnError`), utilize `v.ProtectFuncWithOptions` ou `v.MiddlewareWithOptions` com `zerojwt.MiddlewareOptions`.
 
 ### 2. Middleware `net/http` Padrão
 
@@ -581,18 +586,20 @@ func DashboardHandler(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-### 3. `VerifyBearer`
+### 3. `VerifyBearerStringNow` e `VerifyBearer`
 
-Valida diretamente o cabeçalho HTTP `Authorization` com zero cópias:
+Valida diretamente o cabeçalho HTTP `Authorization` com **0 alocações na heap** (sem cópia `[]byte(authHeader)`):
 
 ```go
-authHeader := r.Header.Get("Authorization") // ou fasthttp ctx.Request.Header.Peek("Authorization")
+authHeader := r.Header.Get("Authorization")
 var claims zerojwt.Claims
-if err := v.VerifyBearer([]byte(authHeader), now, &claims); err != nil {
+if err := v.VerifyBearerStringNow(authHeader, &claims); err != nil {
     http.Error(w, "Não autorizado", http.StatusUnauthorized)
     return
 }
 ```
+
+Ao trabalhar diretamente com slices de bytes (ex.: `fasthttp` `ctx.Request.Header.Peek("Authorization")`), utilize `v.VerifyBearerNow(authHeaderBytes, &claims)` ou `v.VerifyBearer(authHeaderBytes, now, &claims)`.
 
 ### 4. ForwardAuth Pronto para Uso para Nginx e Traefik
 
@@ -659,7 +666,7 @@ http:
 5. **Clonagem Defensiva de Material de Chaves**:  
    Para prevenir condições de corrida e mutações concorrentes externas, as coordenadas de `ecdsa.PublicKey` (`big.Int`s `X` e `Y`) e slices de segredos brutos são copiados em profundidade para estruturas internas privadas durante a compilação (`compileKeys`), garantindo verificadores imutáveis e 100% thread-safe.
 6. **Validação Rigorosa de Coordenadas e Geometria da Curva**:  
-   Chaves de curvas elípticas são verificadas contra as equações da curva durante o parse e registro (`isValidP256PublicKey`), rejeitando pontos fora da curva P-256 e o ponto no infinito $(0,0)$.
+   Chaves de curvas elípticas (NIST P-256, P-384 e P-521) são verificadas contra as equações da curva durante o parse e registro, rejeitando pontos fora da curva e o ponto no infinito $(0,0)$.
 7. **Imunidade contra Injeção de Headers e CRLF**:  
    Cabeçalhos emitidos para proxies reversos pelo `ForwardAuthHandler` falham em modo fechado caso qualquer caractere de controle ASCII esteja presente nas claims de usuário ou subject.
 
@@ -669,11 +676,8 @@ http:
 
 O `zerojwt/v2` inclui um perfil pré-calculado [`v2/default.pgo`](default.pgo) gerado a partir de benchmarks com cargas reais de verificação e emissão.
 
-Ao compilar sua aplicação com Go 1.23+:
-```bash
-go build -pgo=auto .
-```
-O compilador Go utiliza automaticamente o `default.pgo`, habilitando *inlining* agressivo e alocação de registradores em todos os caminhos críticos.
+> [!NOTE]
+> A partir do Go 1.21+, `-pgo=auto` já é o padrão, mas o compilador Go só carrega automaticamente um arquivo `default.pgo` localizado no diretório `package main` da sua aplicação (ele não aplica automaticamente o `default.pgo` de módulos importados). Para aproveitar PGO em binários de produção, colete um perfil de CPU do seu serviço e salve-o como `default.pgo` no diretório `main`, ou passe `-pgo=/caminho/para/profile.pgo` ao executar `go build`.
 
 ---
 
@@ -692,6 +696,7 @@ O compilador Go utiliza automaticamente o `default.pgo`, habilitando *inlining* 
 | `ErrHeaderTooLarge` | Cabeçalho decodificado excede `MaxHeaderSize` configurado |
 | `ErrUnknownKeyID` | Token contém um `kid` não registrado no key store |
 | `ErrInvalidConfig` | Configuração inválida no construtor (ex: chave curta, chave inválida) |
+| `ErrInvalidJWKS` | JSON do JWKS malformado ou contendo chaves inválidas/não suportadas |
 | `ErrVerifierDestroyed` | Verificador foi destruído via `Destroy()` |
 | `ErrInvalidIssuer` | Claim `iss` não coincide com `ExpectedIssuer` |
 | `ErrInvalidAudience` | Claim `aud` não coincide com `ExpectedAudience` |

@@ -5,8 +5,9 @@
 High-performance, zero-allocation JWT signing, verification, and JSON property streaming in Go 1.23+.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/KaikeGM/zerojwt/v2.svg)](https://pkg.go.dev/github.com/KaikeGM/zerojwt/v2)
-[![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)](#)
-[![Allocations: 0](https://img.shields.io/badge/allocations-0_allocs%2Fop-blue.svg)](#)
+[![CI](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml/badge.svg)](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml)
+[![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml)
+[![Allocations: 0](https://img.shields.io/badge/allocations-0_allocs%2Fop-blue.svg)](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml)
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/KaikeGM/badge.svg)](https://hub.xerj.org/contributors/KaikeGM)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](../LICENSE)
 
@@ -133,6 +134,8 @@ Anyone can reproduce the benchmark suite directly against `golang-jwt/jwt/v5`, `
 ```bash
 cd benchmarks && go test -bench=. -benchmem
 ```
+
+> **Note:** The isolated `benchmarks/` module requires Go 1.27 due to third-party competitor dependencies (`kataras/jwt v0.3.0`), whereas `zerojwt/v2` itself has zero third-party dependencies and supports **Go 1.23.0+**.
 
 ---
 
@@ -546,7 +549,7 @@ err = v.UpdateKeysFromJWKS(jwksJSONBytes)
 - **Wycheproof Curve Verification**: Validates public keys against curve equations (`elliptic.Curve.IsOnCurve`), rejecting identity points $(0,0)$ and off-curve coordinates at parse time.
 - **RFC 7517 `use` & `key_ops` Matrix**:
   - `use`: strictly validated as a string; accepts `"sig"` and `"enc"`; rejects all other values.
-  - `key_ops`: must be a non-empty JSON array of non-empty strings. Rejects conflicting assignments (e.g. `"use": "sig"` with encryption operations or `"use": "enc"` with signing operations). Chaves lacking `"verify"` are skipped without failing the JWKS document.
+  - `key_ops`: must be a non-empty JSON array of non-empty strings. Rejects conflicting assignments (e.g. `"use": "sig"` with encryption operations or `"use": "enc"` with signing operations). Keys lacking `"verify"` are skipped without failing the JWKS document.
 - **Data Type & Key ID Integrity**:
   - Rejects non-string types for `kty`, `kid`, `crv`, `k`, `x`, and `y`.
   - Rejects duplicate `kid` values within the document to prevent key shadowing.
@@ -563,9 +566,11 @@ Passes a stack-allocated `*Claims` directly to the handler with **0 B/op and 0 a
 
 ```go
 http.HandleFunc("/api/profile", v.ProtectFunc(func(w http.ResponseWriter, r *http.Request, claims *zerojwt.Claims) {
-    w.Write([]byte("Hello, " + claims.Subject()))
+    w.Write([]byte("Hello, " + string(claims.Subject())))
 }))
 ```
+
+For custom header/cookie extraction, `WWW-Authenticate` realms, or custom JSON error handlers (`OnError`), use `v.ProtectFuncWithOptions` or `v.MiddlewareWithOptions` with `zerojwt.MiddlewareOptions`.
 
 ### 2. Standard `net/http` Middleware
 
@@ -581,18 +586,20 @@ func DashboardHandler(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-### 3. `VerifyBearer`
+### 3. `VerifyBearerStringNow` & `VerifyBearer`
 
-Directly validates an HTTP `Authorization` header with zero copies:
+Directly validates an HTTP `Authorization` header with **0 heap allocations** (no `[]byte(authHeader)` copy):
 
 ```go
-authHeader := r.Header.Get("Authorization") // or fasthttp ctx.Request.Header.Peek("Authorization")
+authHeader := r.Header.Get("Authorization")
 var claims zerojwt.Claims
-if err := v.VerifyBearer([]byte(authHeader), now, &claims); err != nil {
+if err := v.VerifyBearerStringNow(authHeader, &claims); err != nil {
     http.Error(w, "Unauthorized", http.StatusUnauthorized)
     return
 }
 ```
+
+When working directly with byte slices (e.g. `fasthttp` `ctx.Request.Header.Peek("Authorization")`), use `v.VerifyBearerNow(authHeaderBytes, &claims)` or `v.VerifyBearer(authHeaderBytes, now, &claims)`.
 
 ### 4. Turnkey ForwardAuth for Nginx & Traefik
 
@@ -659,7 +666,7 @@ http:
 5. **Defensive Key Material Cloning**:  
    To prevent data races and concurrent external mutations, `ecdsa.PublicKey` coordinates (`X` and `Y` `big.Int`s) and raw secret/OKP slices are deep-copied into private internal structures during compilation (`compileKeys`), ensuring verifiers are thread-safe and completely immutable.
 6. **Strict Coordinate & Curve Geometry Checks**:  
-   Elliptic curve public keys are verified against curve equations at parse and registration time (`isValidP256PublicKey`), rejecting points not on curve P-256 and the point at infinity $(0,0)$.
+   Elliptic curve public keys (NIST P-256, P-384, and P-521) are verified against curve equations at parse and registration time, rejecting off-curve points and the point at infinity $(0,0)$.
 7. **HTTP Header Injection & CRLF Immunity**:  
    Reverse proxy headers generated by `ForwardAuthHandler` fail closed on any control bytes in subject or username claims.
 
@@ -669,11 +676,8 @@ http:
 
 `zerojwt/v2` includes a pre-computed profile [`v2/default.pgo`](default.pgo) generated from real-world verification and signing workloads.
 
-When building your application with Go 1.23+:
-```bash
-go build -pgo=auto .
-```
-The Go compiler automatically incorporates `default.pgo`, enabling aggressive function inlining and register allocation across all critical paths.
+> [!NOTE]
+> In Go 1.21+, `-pgo=auto` is enabled by default, but the Go compiler only auto-discovers a `default.pgo` file located in your application's `package main` directory (it does not automatically load `default.pgo` from imported library modules). To benefit from PGO in production binaries, collect a CPU profile from your service and place it as `default.pgo` in your `main` package directory, or pass `-pgo=/path/to/profile.pgo` when running `go build`.
 
 ---
 
@@ -692,6 +696,7 @@ The Go compiler automatically incorporates `default.pgo`, enabling aggressive fu
 | `ErrHeaderTooLarge` | Decoded header exceeds configured `MaxHeaderSize` |
 | `ErrUnknownKeyID` | Token contains a `kid` header not registered in the key store |
 | `ErrInvalidConfig` | Verifier configuration is invalid (e.g. short secret, invalid key) |
+| `ErrInvalidJWKS` | Provided JWKS JSON is malformed or contains unsupported/invalid keys |
 | `ErrVerifierDestroyed` | Verifier was invalidated via `Destroy()` |
 | `ErrInvalidIssuer` | `iss` claim does not match `ExpectedIssuer` |
 | `ErrInvalidAudience` | `aud` claim does not match `ExpectedAudience` |
