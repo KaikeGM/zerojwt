@@ -6,9 +6,12 @@ replace github.com/KaikeGM/zerojwt/v2 => ../v2
 
 require (
 	github.com/KaikeGM/zerojwt/v2 v2.0.0
+	github.com/cristalhq/jwt/v5 v5.4.0
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/kataras/jwt v0.3.0
 	github.com/lestrrat-go/jwx/v2 v2.1.7
+	github.com/pascaldekloe/jwt v1.12.0
 )
 
 require (
