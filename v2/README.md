@@ -2,7 +2,7 @@
 
 **English** | [Português](README_pt-BR.md)
 
-High-performance, zero-allocation JWT signing, verification, and JSON property streaming in Go 1.23+.
+High-performance, zero-allocation JWT signing and verification in **~178 ns/op (parallel) / ~417–613 ns/op (single-core)** and JSON property streaming in Go 1.23+.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/KaikeGM/zerojwt/v2.svg)](https://pkg.go.dev/github.com/KaikeGM/zerojwt/v2)
 [![CI](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml/badge.svg)](https://github.com/KaikeGM/zerojwt/actions/workflows/ci.yml)
@@ -104,17 +104,85 @@ High-performance, zero-allocation JWT signing, verification, and JSON property s
 
 ## Benchmarks
 
-Measured on Linux amd64 (11th Gen Intel Core i5-1135G7 @ 2.40GHz, Go 1.24):
+Measured on Linux amd64 (`11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz`, 8 logical CPUs / 4 cores, 2 threads/core, `go1.27.4`) via the reproducible 7-library suite in [`benchmarks/`](../benchmarks/):
 
-### Standard API
+### HS256 Verify (Single-Thread)
 
-| Benchmark | Description | Latency | Memory / op | Allocs / op |
-| :--- | :--- | :---: | :---: | :---: |
-| `BenchmarkVerifyHS256` | Single-core HS256 verification | **706.6 ns/op** | **0 B/op** | **0 allocs/op** |
-| `BenchmarkVerifyLargeSubject` | Subject 250 bytes (OIDC limit) | **1170.0 ns/op** | **0 B/op** | **0 allocs/op** |
-| `BenchmarkSignHS256` | Raw payload signing | **348.2 ns/op** | **0 B/op** | **0 allocs/op** |
-| `BenchmarkSignClaims` | Standard registered claims signing | **417.2 ns/op** | **0 B/op** | **0 allocs/op** |
-| `BenchmarkSignBuilder` | Dynamic fluent claim builder | **464.0 ns/op** | **0 B/op** | **0 allocs/op** |
+| Library | ns/op | B/op | allocs/op | Speedup (`zerojwt` SingleThread) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0` (SingleThread)** | **613.0** | **0** | **0** | **1.00x** |
+| `zerojwt v2.4.0` (Pool) | 636.5 | 0 | 0 | 1.04x |
+| `zerojwt v2.4.0` (VerifyStringNow) | 677.4 | 0 | 0 | 1.11x |
+| `zerojwt v2.4.0` (VerifyNow) | 678.7 | 0 | 0 | 1.11x |
+| `cristalhq/jwt/v5` (v5.4.0) | 2,660 | 673 | 11 | **4.34x** |
+| `pascaldekloe/jwt` (v1.12.0) | 2,821 | 929 | 21 | **4.60x** |
+| `kataras/jwt` (v0.3.0) | 2,833 | 1,073 | 15 | **4.62x** |
+| `golang-jwt/jwt/v5` (v5.3.1) | 4,844 | 2,091 | 37 | **7.90x** |
+| `go-jose/go-jose/v4` (v4.1.9) | 8,558 | 6,440 | 94 | **13.96x** |
+| `lestrrat-go/jwx/v2` (v2.1.7) | 11,219 | 6,121 | 108 | **18.30x** |
+
+### HS256 Verify (Parallel, 8 logical CPUs)
+
+| Library | ns/op | B/op | allocs/op | Speedup (`zerojwt`) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0`** | **177.9** | **0** | **0** | **1.00x** |
+| `cristalhq/jwt/v5` | 853.5 | 675 | 11 | **4.80x** |
+| `kataras/jwt` | 914.6 | 1,075 | 15 | **5.14x** |
+| `pascaldekloe/jwt` | 1,005 | 930 | 21 | **5.65x** |
+| `golang-jwt/jwt/v5` | 1,666 | 2,098 | 37 | **9.36x** |
+| `go-jose/go-jose/v4` | 3,512 | 6,440 | 94 | **19.74x** |
+| `lestrrat-go/jwx/v2` | 4,266 | 6,143 | 108 | **23.98x** |
+
+### HS256 Sign
+
+| Library | ns/op | B/op | allocs/op | Speedup (`zerojwt` SignClaims) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0` (SignClaims)** | **416.7** | **0** | **0** | **1.00x** |
+| `zerojwt v2.4.0` (SignBuilder) | 474.7 | 0 | 0 | 1.14x |
+| `cristalhq/jwt/v5` | 1,410 | 752 | 10 | **3.38x** |
+| `kataras/jwt` | 1,625 | 1,208 | 14 | **3.90x** |
+| `pascaldekloe/jwt` | 1,911 | 440 | 16 | **4.59x** |
+| `golang-jwt/jwt/v5` | 3,509 | 2,338 | 36 | **8.42x** |
+| `lestrrat-go/jwx/v2` | 7,586 | 4,934 | 118 | **18.20x** |
+| `go-jose/go-jose/v4` | 8,553 | 6,848 | 108 | **20.53x** |
+
+### Asymmetric Verify (RS256, EdDSA, ES256)
+
+#### RS256 Verify (2048-bit RSA)
+
+| Library | ns/op | B/op | allocs/op | Speedup (`zerojwt`) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0`** | **28,334** | **1,376** | **9** | **1.00x** |
+| `kataras/jwt` | 30,399 | 2,301 | 19 | **1.07x** |
+| `cristalhq/jwt/v5` | 30,539 | 2,502 | 21 | **1.08x** |
+| `pascaldekloe/jwt` | 30,809 | 2,744 | 31 | **1.09x** |
+| `golang-jwt/jwt/v5` | 31,728 | 3,190 | 37 | **1.12x** |
+| `go-jose/go-jose/v4` | 36,164 | 7,648 | 98 | **1.28x** |
+| `lestrrat-go/jwx/v2` | 38,284 | 6,495 | 96 | **1.35x** |
+
+#### EdDSA Verify (Ed25519)
+
+| Library | ns/op | B/op | allocs/op | Speedup (`zerojwt`) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0`** | **51,602** | **0** | **0** | **1.00x** |
+| `kataras/jwt` | 52,090 | 594 | 9 | **1.01x** |
+| `cristalhq/jwt/v5` | 52,105 | 690 | 10 | **1.01x** |
+| `pascaldekloe/jwt` | 52,978 | 979 | 21 | **1.03x** |
+| `golang-jwt/jwt/v5` | 54,780 | 1,611 | 31 | **1.06x** |
+| `go-jose/go-jose/v4` | 58,401 | 5,960 | 88 | **1.13x** |
+| `lestrrat-go/jwx/v2` | 62,174 | 5,629 | 101 | **1.20x** |
+
+#### ES256 Verify (ECDSA P-256)
+
+| Library | ns/op | B/op | allocs/op | Speedup (`zerojwt`) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0`** | **80,218** | **544** | **9** | **1.00x** |
+| `kataras/jwt` | 82,759 | 1,916 | 30 | **1.03x** |
+| `pascaldekloe/jwt` | 83,639 | 2,294 | 42 | **1.04x** |
+| `cristalhq/jwt/v5` | 83,756 | 2,038 | 32 | **1.04x** |
+| `golang-jwt/jwt/v5` | 84,973 | 2,934 | 52 | **1.06x** |
+| `go-jose/go-jose/v4` | 88,785 | 7,264 | 109 | **1.11x** |
+| `lestrrat-go/jwx/v2` | 93,426 | 6,992 | 121 | **1.16x** |
 
 ### Event-Driven & Network Primitives (`gnet`, `evio`, `epoll`)
 
@@ -129,10 +197,10 @@ Measured on Linux amd64 (11th Gen Intel Core i5-1135G7 @ 2.40GHz, Go 1.24):
 
 ### Reproducing Benchmarks Locally
 
-Anyone can reproduce the benchmark suite directly against `golang-jwt/jwt/v5`, `lestrrat-go/jwx/v2`, and `kataras/jwt` in seconds:
+Anyone can reproduce the 7-library benchmark suite directly against `cristalhq/jwt/v5`, `pascaldekloe/jwt`, `kataras/jwt`, `golang-jwt/jwt/v5`, `go-jose/go-jose/v4`, and `lestrrat-go/jwx/v2`:
 
 ```bash
-cd benchmarks && go test -bench=. -benchmem
+cd benchmarks && go test -bench=. -benchmem -benchtime=1s
 ```
 
 > **Note:** The isolated `benchmarks/` module requires Go 1.27 due to third-party competitor dependencies (`kataras/jwt v0.3.0`), whereas `zerojwt/v2` itself has zero third-party dependencies and supports **Go 1.23.0+**.

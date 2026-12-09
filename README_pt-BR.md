@@ -10,7 +10,7 @@
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/KaikeGM/badge.svg)](https://hub.xerj.org/contributors/KaikeGM)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-`zerojwt` é uma biblioteca pura em Go, com **zero dependências externas**, projetada para assinar e verificar **JSON Web Tokens (JWT / RFC 7519)** em **~215 ns/op (paralelo) / ~415–700 ns/op (single-core)** com garantia estrita de **`0 B/op` e `0 allocs/op`** nos caminhos críticos de execução.
+`zerojwt` é uma biblioteca pura em Go, com **zero dependências externas**, projetada para assinar e verificar **JSON Web Tokens (JWT / RFC 7519)** em **~178 ns/op (paralelo) / ~417–613 ns/op (single-core)** com garantia estrita de **`0 B/op` e `0 allocs/op`** nos caminhos críticos de execução.
 
 Nascido a partir do **PR #48 (`go-gnet-kaikegm`)** no desafio *The $12 Server Challenge* — onde uma única thread do sistema operacional sustentou **300.000 conexões simultâneas keep-alive** e **35.577 req/s** —, o `zerojwt` elimina o uso de reflexão (`reflect`), alocações dinâmicas de mapas via `encoding/json` e a pressão sobre o Garbage Collector (GC) típica de bibliotecas convencionais de JWT em Go, mantendo um conjunto completo de recursos de padrão industrial.
 
@@ -70,39 +70,93 @@ cd benchmarks
 go test -bench=. -benchmem -benchtime=1s
 ```
 
-Todas as quatro bibliotecas são validadas quanto à extração idêntica de claims e correção criptográfica antes da execução dos benchmarks via `TestCompetitorsCompatibility`.
+Todas as sete bibliotecas são validadas quanto à extração idêntica de claims e correção criptográfica antes da execução dos benchmarks via `TestCompetitorsCompatibility`.
 
-### 📊 Resultados dos Benchmarks
+### 📊 Resultados dos Benchmarks (`zerojwt v2.4.0`)
 
-*Ambiente: Intel(R) Core(TM) i5-1135G7 @ 2.40GHz (8 CPUs lógicas), Linux amd64, Go 1.23+.*  
-*Payload: segredo HS256 de 32 bytes, claims registradas padrão (`sub: "12345"`, `iat`, `exp`), além de claim customizada (`user: "golden_ember_1"`).*  
+*Ambiente: `11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz` (8 CPUs lógicas / 4 núcleos, 2 threads/núcleo), Linux amd64, `go1.27.4`.*  
+*Payload: segredo HS256 de 32 bytes (além de RSA 2048 bits, Ed25519 e ECDSA P-256 nas suítes assimétricas), claims registradas padrão (`sub: "12345"`, `iat`, `exp`) e `username: "golden_ember_1"`.*  
 *Avaliação justa de relógio: Os benchmarks de verificação do `zerojwt` executam `time.Now().Unix()` em cada iteração para nivelar a medição com as bibliotecas concorrentes que invocam o relógio do sistema internamente.*
 
-#### 1. Verificação de Token (Verify & Parse Claims)
+#### 1. Verificação HS256 (Single-Thread)
 
-| Biblioteca | Modo / Estratégia | Vazão (ops/s = 1e9/ns) | Tempo Médio / op | Memória / op | Alocs / op |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **`zerojwt`** | **Paralelo (Multi-Core)** | **~4.750.000 ops/s** | **210,5 ns/op** | **`0 B/op`** | **`0 allocs/op`** |
-| **`zerojwt`** | **Single-Core (Scratch)** | **~1.387.000 ops/s** | **720,9 ns/op** | **`0 B/op`** | **`0 allocs/op`** |
-| **`zerojwt`** | **Single-Core (Pool)** | **~1.372.000 ops/s** | **728,5 ns/op** | **`0 B/op`** | **`0 allocs/op`** |
-| `kataras/jwt` | Paralelo (Multi-Core) | ~951.000 ops/s | 1.051,0 ns/op | 1.075 B/op | 15 allocs/op |
-| `kataras/jwt` | Single-Core | ~354.000 ops/s | 2.821,0 ns/op | 1.073 B/op | 15 allocs/op |
-| `golang-jwt/jwt/v5` | Paralelo (Multi-Core) | ~575.000 ops/s | 1.739,0 ns/op | 2.097 B/op | 37 allocs/op |
-| `golang-jwt/jwt/v5` | Single-Core | ~209.000 ops/s | 4.780,0 ns/op | 2.091 B/op | 37 allocs/op |
-| `lestrrat-go/jwx/v2` | Paralelo (Multi-Core) | ~185.000 ops/s | 5.385,0 ns/op | 6.135 B/op | 108 allocs/op |
-| `lestrrat-go/jwx/v2` | Single-Core | ~91.000 ops/s | 10.948,0 ns/op | 6.112 B/op | 108 allocs/op |
+| Biblioteca | ns/op | B/op | allocs/op | Ganho (`zerojwt` SingleThread) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0` (SingleThread)** | **613,0** | **0** | **0** | **1,00x** |
+| `zerojwt v2.4.0` (Pool) | 636,5 | 0 | 0 | 1,04x |
+| `zerojwt v2.4.0` (VerifyStringNow) | 677,4 | 0 | 0 | 1,11x |
+| `zerojwt v2.4.0` (VerifyNow) | 678,7 | 0 | 0 | 1,11x |
+| `cristalhq/jwt/v5` (v5.4.0) | 2.660 | 673 | 11 | **4,34x** |
+| `pascaldekloe/jwt` (v1.12.0) | 2.821 | 929 | 21 | **4,60x** |
+| `kataras/jwt` (v0.3.0) | 2.833 | 1.073 | 15 | **4,62x** |
+| `golang-jwt/jwt/v5` (v5.3.1) | 4.844 | 2.091 | 37 | **7,90x** |
+| `go-jose/go-jose/v4` (v4.1.9) | 8.558 | 6.440 | 94 | **13,96x** |
+| `lestrrat-go/jwx/v2` (v2.1.7) | 11.219 | 6.121 | 108 | **18,30x** |
 
-#### 2. Geração de Token (Assinatura)
+#### 2. Verificação HS256 (Paralelo, 8 CPUs lógicas)
 
-| Biblioteca | Implementação | Vazão (ops/s = 1e9/ns) | Tempo Médio / op | Memória / op | Alocs / op |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **`zerojwt`** | **`SignClaims`** | **~2.300.000 ops/s** | **434,7 ns/op** | **`0 B/op`** | **`0 allocs/op`** |
-| **`zerojwt`** | **`SignBuilder`** | **~2.083.000 ops/s** | **480,0 ns/op** | **`0 B/op`** | **`0 allocs/op`** |
-| `kataras/jwt` | `jwt.Sign` | ~619.000 ops/s | 1.613,0 ns/op | 1.208 B/op | 14 allocs/op |
-| `golang-jwt/jwt/v5` | `SignedString` | ~276.000 ops/s | 3.617,0 ns/op | 2.338 B/op | 36 allocs/op |
-| `lestrrat-go/jwx/v2` | `jwt.Sign` | ~131.000 ops/s | 7.617,0 ns/op | 4.933 B/op | 118 allocs/op |
+| Biblioteca | ns/op | B/op | allocs/op | Ganho (`zerojwt`) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0`** | **177,9** | **0** | **0** | **1,00x** |
+| `cristalhq/jwt/v5` | 853,5 | 675 | 11 | **4,80x** |
+| `kataras/jwt` | 914,6 | 1.075 | 15 | **5,14x** |
+| `pascaldekloe/jwt` | 1.005 | 930 | 21 | **5,65x** |
+| `golang-jwt/jwt/v5` | 1.666 | 2.098 | 37 | **9,36x** |
+| `go-jose/go-jose/v4` | 3.512 | 6.440 | 94 | **19,74x** |
+| `lestrrat-go/jwx/v2` | 4.266 | 6.143 | 108 | **23,98x** |
 
-> **Conclusão:** Bibliotecas tradicionais de JWT alocam entre 14 e 108 objetos na heap a cada token validado, acumulando megabytes de lixo e disparando pausas frequentes de GC sob carga de produção (10k+ req/s). O `zerojwt` realiza **zero alocações na heap**, permitindo que gateways de API e event loops operem com densidade máxima de conexões e latências planas e previsíveis.
+#### 3. Assinatura HS256
+
+| Biblioteca | ns/op | B/op | allocs/op | Ganho (`zerojwt` SignClaims) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0` (SignClaims)** | **416,7** | **0** | **0** | **1,00x** |
+| `zerojwt v2.4.0` (SignBuilder) | 474,7 | 0 | 0 | 1,14x |
+| `cristalhq/jwt/v5` | 1.410 | 752 | 10 | **3,38x** |
+| `kataras/jwt` | 1.625 | 1.208 | 14 | **3,90x** |
+| `pascaldekloe/jwt` | 1.911 | 440 | 16 | **4,59x** |
+| `golang-jwt/jwt/v5` | 3.509 | 2.338 | 36 | **8,42x** |
+| `lestrrat-go/jwx/v2` | 7.586 | 4.934 | 118 | **18,20x** |
+| `go-jose/go-jose/v4` | 8.553 | 6.848 | 108 | **20,53x** |
+
+#### 4. Verificação Assimétrica (RS256, EdDSA, ES256)
+
+**Verificação RS256 (RSA 2048 bits)**
+
+| Biblioteca | ns/op | B/op | allocs/op | Ganho (`zerojwt`) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0`** | **28.334** | **1.376** | **9** | **1,00x** |
+| `kataras/jwt` | 30.399 | 2.301 | 19 | **1,07x** |
+| `cristalhq/jwt/v5` | 30.539 | 2.502 | 21 | **1,08x** |
+| `pascaldekloe/jwt` | 30.809 | 2.744 | 31 | **1,09x** |
+| `golang-jwt/jwt/v5` | 31.728 | 3.190 | 37 | **1,12x** |
+| `go-jose/go-jose/v4` | 36.164 | 7.648 | 98 | **1,28x** |
+| `lestrrat-go/jwx/v2` | 38.284 | 6.495 | 96 | **1,35x** |
+
+**Verificação EdDSA (Ed25519)**
+
+| Biblioteca | ns/op | B/op | allocs/op | Ganho (`zerojwt`) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0`** | **51.602** | **0** | **0** | **1,00x** |
+| `kataras/jwt` | 52.090 | 594 | 9 | **1,01x** |
+| `cristalhq/jwt/v5` | 52.105 | 690 | 10 | **1,01x** |
+| `pascaldekloe/jwt` | 52.978 | 979 | 21 | **1,03x** |
+| `golang-jwt/jwt/v5` | 54.780 | 1.611 | 31 | **1,06x** |
+| `go-jose/go-jose/v4` | 58.401 | 5.960 | 88 | **1,13x** |
+| `lestrrat-go/jwx/v2` | 62.174 | 5.629 | 101 | **1,20x** |
+
+**Verificação ES256 (ECDSA P-256)**
+
+| Biblioteca | ns/op | B/op | allocs/op | Ganho (`zerojwt`) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`zerojwt v2.4.0`** | **80.218** | **544** | **9** | **1,00x** |
+| `kataras/jwt` | 82.759 | 1.916 | 30 | **1,03x** |
+| `pascaldekloe/jwt` | 83.639 | 2.294 | 42 | **1,04x** |
+| `cristalhq/jwt/v5` | 83.756 | 2.038 | 32 | **1,04x** |
+| `golang-jwt/jwt/v5` | 84.973 | 2.934 | 52 | **1,06x** |
+| `go-jose/go-jose/v4` | 88.785 | 7.264 | 109 | **1,11x** |
+| `lestrrat-go/jwx/v2` | 93.426 | 6.992 | 121 | **1,16x** |
+
+> **Conclusão:** Entre todas as 7 bibliotecas avaliadas, os pacotes JWT tradicionais em Go alocam entre 11 e 108 objetos na heap a cada verificação HS256 (e entre 10 e 118 por assinatura), acumulando megabytes de lixo e disparando pausas frequentes de GC sob carga de produção (10k+ req/s). O `zerojwt v2.4.0` entrega verificação HS256 single-thread **4,34x–18,30x** mais rápida, verificação paralela **4,80x–23,98x** mais rápida e assinatura **3,38x–20,53x** mais rápida com **`0 B/op` e `0 allocs/op`** — liderando também todos os benchmarks assimétricos (com `0 allocs/op` em EdDSA e o menor consumo de memória em RS256 e ES256).
 
 ---
 
