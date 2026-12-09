@@ -6,7 +6,7 @@ import "unsafe"
 // false sharing across CPU cores under high-concurrency event loops.
 type PaddedScratch struct {
 	Scratch
-	_ [64 - (unsafe.Sizeof(Scratch{})%64)%64]byte
+	_ [(64 - unsafe.Sizeof(Scratch{})%64) % 64]byte
 }
 
 // WorkerScratchGroup manages a fixed, cache-line-padded set of Scratch workspaces
@@ -32,8 +32,7 @@ func NewWorkerScratchGroup(v *Verifier, numWorkers int) *WorkerScratchGroup {
 		count:   numWorkers,
 	}
 	for i := range g.workers {
-		st := v.NewScratch()
-		g.workers[i].Scratch = *st
+		v.initScratch(&g.workers[i].Scratch)
 	}
 	return g
 }

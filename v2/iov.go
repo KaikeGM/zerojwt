@@ -1,13 +1,9 @@
 package zerojwt
 
 import (
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/base64"
 	"strconv"
 )
@@ -43,7 +39,7 @@ func (v *Verifier) SignToIOVWithScratch(dst []byte, payloadJSON []byte, iov *[2]
 	enc := base64.RawURLEncoding
 	pEncLen := enc.EncodedLen(len(payloadJSON))
 	sigEncLen := v.sigEncodedLen
-	if v.alg == AlgRS256 && v.rsaPriv != nil {
+	if isRSAAlgorithm(v.alg) && v.rsaPriv != nil {
 		sigEncLen = enc.EncodedLen(v.rsaPriv.Size())
 	}
 	tailLen := pEncLen + 1 + sigEncLen // "payload.signature"
@@ -74,10 +70,7 @@ func (v *Verifier) SignToIOVWithScratch(dst []byte, payloadJSON []byte, iov *[2]
 		copy(signBuf[len(v.encodedHeaderDotBytes):], encPayload)
 		sig = ed25519.Sign(v.edPriv, signBuf)
 	case AlgES256:
-		h := sha256.New()
-		h.Write(v.encodedHeaderDotBytes)
-		h.Write(encPayload)
-		digest := h.Sum(st.sumBuf[:0])
+		digest := streamHashSplit(st, v.encodedHeaderDotBytes, encPayload)
 		rr := v.randReader
 		if rr == nil {
 			rr = rand.Reader
@@ -88,10 +81,7 @@ func (v *Verifier) SignToIOVWithScratch(dst []byte, payloadJSON []byte, iov *[2]
 		}
 		sig = st.sigBuf[:64]
 	case AlgES384:
-		h := sha512.New384()
-		h.Write(v.encodedHeaderDotBytes)
-		h.Write(encPayload)
-		digest := h.Sum(st.sumBuf[:0])
+		digest := streamHashSplit(st, v.encodedHeaderDotBytes, encPayload)
 		rr := v.randReader
 		if rr == nil {
 			rr = rand.Reader
@@ -102,10 +92,7 @@ func (v *Verifier) SignToIOVWithScratch(dst []byte, payloadJSON []byte, iov *[2]
 		}
 		sig = st.sigBuf[:96]
 	case AlgES512:
-		h := sha512.New()
-		h.Write(v.encodedHeaderDotBytes)
-		h.Write(encPayload)
-		digest := h.Sum(st.sumBuf[:0])
+		digest := streamHashSplit(st, v.encodedHeaderDotBytes, encPayload)
 		rr := v.randReader
 		if rr == nil {
 			rr = rand.Reader
@@ -115,16 +102,13 @@ func (v *Verifier) SignToIOVWithScratch(dst []byte, payloadJSON []byte, iov *[2]
 			return ErrSigningFailed
 		}
 		sig = st.sigBuf[:132]
-	case AlgRS256:
-		h := sha256.New()
-		h.Write(v.encodedHeaderDotBytes)
-		h.Write(encPayload)
-		digest := h.Sum(st.sumBuf[:0])
+	case AlgRS256, AlgRS384, AlgRS512, AlgPS256, AlgPS384, AlgPS512:
+		digest := streamHashSplit(st, v.encodedHeaderDotBytes, encPayload)
 		rr := v.randReader
 		if rr == nil {
 			rr = rand.Reader
 		}
-		rsaSig, err := rsa.SignPKCS1v15(rr, v.rsaPriv, crypto.SHA256, digest)
+		rsaSig, err := signRSADigest(v.alg, rr, v.rsaPriv, digest)
 		if err != nil {
 			return ErrSigningFailed
 		}

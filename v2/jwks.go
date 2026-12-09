@@ -20,16 +20,19 @@ func ParseJWKS(jwks []byte) ([]Key, error) {
 
 	var keysArr []byte
 	foundKeys := false
+	firstOuter := true
+	var keyBuf [64]byte
 	for len(body) > 0 {
-		k, val, _, rest, ok := NextJSONProp(body)
+		k, val, _, rest, ok := nextJSONPropStrict(body, firstOuter)
 		if !ok {
 			return nil, ErrInvalidJWKS
 		}
-		body = trimJSONWS(rest)
+		firstOuter = false
+		body = rest
+		k = unescapeShort(k, &keyBuf)
 		if string(k) == "keys" {
 			keysArr = val
 			foundKeys = true
-			break
 		}
 	}
 	if !foundKeys {
@@ -58,6 +61,7 @@ func ParseJWKS(jwks []byte) ([]Key, error) {
 		for len(elemObj) > 0 {
 			propKey, propVal, isStr, restProp, _ := NextJSONProp(elemObj)
 			elemObj = trimJSONWS(restProp)
+			propKey = unescapeShort(propKey, &keyBuf)
 			if string(propKey) == "key_ops" {
 				if isStr {
 					return nil, ErrInvalidJWKS
@@ -132,8 +136,9 @@ func ParseJWKS(jwks []byte) ([]Key, error) {
 				return nil, ErrInvalidJWKS
 			}
 			res = append(res, Key{
-				ID:     string(kid),
-				Secret: sec,
+				ID:        string(kid),
+				Algorithm: Algorithm(alg),
+				Secret:    sec,
 			})
 		case "OKP":
 			if len(kid) == 0 || string(crv) != "Ed25519" || len(x) == 0 || (len(alg) > 0 && string(alg) != "EdDSA") {
@@ -145,6 +150,7 @@ func ParseJWKS(jwks []byte) ([]Key, error) {
 			}
 			res = append(res, Key{
 				ID:            string(kid),
+				Algorithm:     Algorithm(alg),
 				Ed25519Public: ed25519.PublicKey(pubBytes),
 			})
 		case "EC":
@@ -205,10 +211,11 @@ func ParseJWKS(jwks []byte) ([]Key, error) {
 			}
 			res = append(res, Key{
 				ID:          string(kid),
+				Algorithm:   Algorithm(alg),
 				ECDSAPublic: pub,
 			})
 		case "RSA":
-			if len(kid) == 0 || len(n) == 0 || len(e) == 0 || (len(alg) > 0 && string(alg) != "RS256") {
+			if len(kid) == 0 || len(n) == 0 || len(e) == 0 || (len(alg) > 0 && !isRSAAlgorithm(Algorithm(alg))) {
 				return nil, ErrInvalidJWKS
 			}
 			nBytes, err := decodeJWKSBase64(n)
@@ -238,6 +245,7 @@ func ParseJWKS(jwks []byte) ([]Key, error) {
 			}
 			res = append(res, Key{
 				ID:        string(kid),
+				Algorithm: Algorithm(alg),
 				RSAPublic: pub,
 			})
 		default:
@@ -264,11 +272,13 @@ func validateJWKSKeyOps(keyOps, use []byte) (canVerify bool, ok bool) {
 	}
 	hasSigOp := false
 	hasEncOp := false
+	firstOp := true
 	for len(opsBody) > 0 {
-		op, isStr, rest, ok := NextArrayElement(opsBody)
+		op, isStr, rest, ok := nextArrayElementStrict(opsBody, firstOp)
 		if !ok || !isStr || len(op) == 0 {
 			return false, false
 		}
+		firstOp = false
 		opsBody = rest
 		switch string(op) {
 		case "verify":
@@ -301,12 +311,43 @@ func decodeJWKSBase64(b []byte) ([]byte, error) {
 	return dst[:n], nil
 }
 
-// UpdateKeysFromJWKS parses a JWKS (RFC 7517) JSON document and atomically
-// replaces the Verifier's key store in place without downtime.
+// UpdateKeysFromJWKS parses a JWKS (RFC 7517) JSON document, filters keys
+// compatible with the Verifier's configured algorithm (enforcing JWK "alg"
+// binding per RFC 7517 §4.4), and atomically replaces the Verifier's key store
+// in place without downtime. Fails closed with ErrInvalidJWKS if no compatible keys exist.
 func (v *Verifier) UpdateKeysFromJWKS(jwks []byte) error {
 	keys, err := ParseJWKS(jwks)
 	if err != nil {
 		return err
 	}
-	return v.UpdateKeys(keys)
+	var compatible []Key
+	for _, k := range keys {
+		if k.Algorithm != "" && k.Algorithm != v.alg {
+			continue
+		}
+		if keyMatchesAlgorithm(k, v.alg) {
+			compatible = append(compatible, k)
+		}
+	}
+	if len(compatible) == 0 {
+		return ErrInvalidJWKS
+	}
+	return v.UpdateKeys(compatible)
+}
+
+func keyMatchesAlgorithm(k Key, alg Algorithm) bool {
+	switch alg {
+	case AlgHS256, AlgHS384, AlgHS512:
+		return len(k.Secret) > 0
+	case AlgEdDSA:
+		return len(k.Ed25519Public) == ed25519.PublicKeySize
+	case AlgES256:
+		return isValidP256PublicKey(k.ECDSAPublic)
+	case AlgES384:
+		return isValidP384PublicKey(k.ECDSAPublic)
+	case AlgES512:
+		return isValidP521PublicKey(k.ECDSAPublic)
+	default:
+		return isValidRSAPublicKey(k.RSAPublic)
+	}
 }

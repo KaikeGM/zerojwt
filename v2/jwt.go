@@ -45,6 +45,16 @@ const (
 	AlgES512 Algorithm = "ES512"
 	// AlgRS256 represents RSASSA-PKCS1-v1_5 using SHA-256 (RFC 7518 §3.3).
 	AlgRS256 Algorithm = "RS256"
+	// AlgRS384 represents RSASSA-PKCS1-v1_5 using SHA-384 (RFC 7518 §3.3).
+	AlgRS384 Algorithm = "RS384"
+	// AlgRS512 represents RSASSA-PKCS1-v1_5 using SHA-512 (RFC 7518 §3.3).
+	AlgRS512 Algorithm = "RS512"
+	// AlgPS256 represents RSASSA-PSS using SHA-256 and MGF1 with SHA-256 (RFC 7518 §3.5).
+	AlgPS256 Algorithm = "PS256"
+	// AlgPS384 represents RSASSA-PSS using SHA-384 and MGF1 with SHA-384 (RFC 7518 §3.5).
+	AlgPS384 Algorithm = "PS384"
+	// AlgPS512 represents RSASSA-PSS using SHA-512 and MGF1 with SHA-512 (RFC 7518 §3.5).
+	AlgPS512 Algorithm = "PS512"
 )
 
 // String returns the algorithm name string.
@@ -86,22 +96,30 @@ const (
 	encodedES384HeaderDot = "eyJhbGciOiJFUzM4NCIsInR5cCI6IkpXVCJ9."
 	encodedES512HeaderDot = "eyJhbGciOiJFUzUxMiIsInR5cCI6IkpXVCJ9."
 	encodedRS256HeaderDot = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9."
+	encodedRS384HeaderDot = "eyJhbGciOiJSUzM4NCIsInR5cCI6IkpXVCJ9."
+	encodedRS512HeaderDot = "eyJhbGciOiJSUzUxMiIsInR5cCI6IkpXVCJ9."
+	encodedPS256HeaderDot = "eyJhbGciOiJQUzI1NiIsInR5cCI6IkpXVCJ9."
+	encodedPS384HeaderDot = "eyJhbGciOiJQUzM4NCIsInR5cCI6IkpXVCJ9."
+	encodedPS512HeaderDot = "eyJhbGciOiJQUzUxMiIsInR5cCI6IkpXVCJ9."
 )
 
 var (
-	algKey       = []byte("alg")
-	typKey       = []byte("typ")
-	kidKey       = []byte("kid")
-	critKey      = []byte("crit")
-	jwtVal       = []byte("JWT")
-	dotByte      = []byte(".")
-	bearerPrefix = []byte("Bearer ")
-	rawURLStrict = base64.RawURLEncoding.Strict()
+	algKey        = []byte("alg")
+	typKey        = []byte("typ")
+	kidKey        = []byte("kid")
+	critKey       = []byte("crit")
+	jwtVal        = []byte("JWT")
+	jwtLower      = []byte("jwt")
+	dotByte       = []byte(".")
+	bearerPrefix  = []byte("Bearer ")
+	rawURLStrict  = base64.RawURLEncoding.Strict()
+	rsaPSSOptions = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}
 )
 
 // Key defines a named cryptographic key for automatic "kid" header lookup.
 type Key struct {
 	ID            string
+	Algorithm     Algorithm
 	Secret        []byte
 	Ed25519Public ed25519.PublicKey
 	ECDSAPublic   *ecdsa.PublicKey
@@ -136,6 +154,11 @@ type Options struct {
 	ExpectedIssuer string
 	// ExpectedAudience enforces that the token's "aud" claim contains this value.
 	ExpectedAudience string
+	// ExpectedType enforces that the token's "typ" header is present and matches this media type
+	// case-insensitively (with optional "application/" prefix per RFC 7515 §4.1.9 / RFC 9068 §2.1,
+	// e.g. "at+jwt" for OAuth 2.0 JWT Access Tokens). When empty, "typ" is optional and if present
+	// must be "JWT" (or "application/jwt").
+	ExpectedType string
 	// Keys registers named keys for automatic "kid" header lookup during verification.
 	Keys []Key
 	// ActiveKeyID embeds `"kid":"<ActiveKeyID>"` in the JWT header when signing tokens.
@@ -291,6 +314,7 @@ type Verifier struct {
 	sigEncodedLen         int
 	encodedHeaderDot      string
 	encodedHeaderDotBytes []byte
+	canonicalHdr          []byte
 	secret                []byte
 	edPub                 ed25519.PublicKey
 	edPriv                ed25519.PrivateKey
@@ -301,17 +325,18 @@ type Verifier struct {
 	keys                  []compiledKey
 	keySetPtr             atomic.Pointer[keySet]
 	keyVersionSeq         atomic.Int64
-	strictSecret          bool
 	leewaySec             int64
 	expectedIss           []byte
 	expectedAud           []byte
+	expectedTyp           []byte
 	maxHeaderSize         int
 	maxPayloadSize        int
+	pool                  sync.Pool
+	randReader            io.Reader
+	strictSecret          bool
 	zeroMemory            bool
 	requireExp            bool
 	destroyed             atomic.Bool
-	pool                  sync.Pool
-	randReader            io.Reader
 }
 
 // New creates a new concurrent-safe Verifier with strict, secure-by-default production settings
@@ -404,14 +429,154 @@ func NewES512Verifier(pub *ecdsa.PublicKey, priv *ecdsa.PrivateKey, opts ...Opti
 // that N is 2048-4096 bits and odd, that E is odd and in [65537, 2^31-1], and validates the private key.
 // For verification-only nodes, priv can be nil.
 func NewRS256Verifier(pub *rsa.PublicKey, priv *rsa.PrivateKey, opts ...Options) (*Verifier, error) {
+	return newRSAVerifier(AlgRS256, pub, priv, opts...)
+}
+
+// NewRS384Verifier creates a new concurrent-safe RSASSA-PKCS1-v1_5 with SHA-384 (RS384) Verifier.
+func NewRS384Verifier(pub *rsa.PublicKey, priv *rsa.PrivateKey, opts ...Options) (*Verifier, error) {
+	return newRSAVerifier(AlgRS384, pub, priv, opts...)
+}
+
+// NewRS512Verifier creates a new concurrent-safe RSASSA-PKCS1-v1_5 with SHA-512 (RS512) Verifier.
+func NewRS512Verifier(pub *rsa.PublicKey, priv *rsa.PrivateKey, opts ...Options) (*Verifier, error) {
+	return newRSAVerifier(AlgRS512, pub, priv, opts...)
+}
+
+// NewPS256Verifier creates a new concurrent-safe RSASSA-PSS with SHA-256 (PS256, RFC 7518 §3.5) Verifier.
+func NewPS256Verifier(pub *rsa.PublicKey, priv *rsa.PrivateKey, opts ...Options) (*Verifier, error) {
+	return newRSAVerifier(AlgPS256, pub, priv, opts...)
+}
+
+// NewPS384Verifier creates a new concurrent-safe RSASSA-PSS with SHA-384 (PS384, RFC 7518 §3.5) Verifier.
+func NewPS384Verifier(pub *rsa.PublicKey, priv *rsa.PrivateKey, opts ...Options) (*Verifier, error) {
+	return newRSAVerifier(AlgPS384, pub, priv, opts...)
+}
+
+// NewPS512Verifier creates a new concurrent-safe RSASSA-PSS with SHA-512 (PS512, RFC 7518 §3.5) Verifier.
+func NewPS512Verifier(pub *rsa.PublicKey, priv *rsa.PrivateKey, opts ...Options) (*Verifier, error) {
+	return newRSAVerifier(AlgPS512, pub, priv, opts...)
+}
+
+func newRSAVerifier(alg Algorithm, pub *rsa.PublicKey, priv *rsa.PrivateKey, opts ...Options) (*Verifier, error) {
 	var opt Options
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
-	opt.Algorithm = AlgRS256
+	opt.Algorithm = alg
 	opt.RSAPublicKey = pub
 	opt.RSAPrivateKey = priv
 	return New(nil, opt)
+}
+
+func isRSAAlgorithm(alg Algorithm) bool {
+	switch alg {
+	case AlgRS256, AlgRS384, AlgRS512, AlgPS256, AlgPS384, AlgPS512:
+		return true
+	default:
+		return false
+	}
+}
+
+func rsaHashAndPSS(alg Algorithm) (crypto.Hash, bool) {
+	switch alg {
+	case AlgRS256:
+		return crypto.SHA256, false
+	case AlgRS384:
+		return crypto.SHA384, false
+	case AlgRS512:
+		return crypto.SHA512, false
+	case AlgPS256:
+		return crypto.SHA256, true
+	case AlgPS384:
+		return crypto.SHA384, true
+	default:
+		return crypto.SHA512, true
+	}
+}
+
+func hashDigest(alg Algorithm, data []byte, sumBuf *[64]byte) []byte {
+	switch alg {
+	case AlgRS384, AlgPS384:
+		d := sha512.Sum384(data)
+		copy(sumBuf[:48], d[:])
+		return sumBuf[:48]
+	case AlgRS512, AlgPS512:
+		d := sha512.Sum512(data)
+		copy(sumBuf[:64], d[:])
+		return sumBuf[:64]
+	default:
+		d := sha256.Sum256(data)
+		copy(sumBuf[:32], d[:])
+		return sumBuf[:32]
+	}
+}
+
+func signRSADigest(alg Algorithm, rr io.Reader, priv *rsa.PrivateKey, digest []byte) ([]byte, error) {
+	h, isPSS := rsaHashAndPSS(alg)
+	if isPSS {
+		return rsa.SignPSS(rr, priv, h, digest, rsaPSSOptions)
+	}
+	return rsa.SignPKCS1v15(rr, priv, h, digest)
+}
+
+func verifyRSADigest(alg Algorithm, pub *rsa.PublicKey, digest, sig []byte) error {
+	h, isPSS := rsaHashAndPSS(alg)
+	if isPSS {
+		return rsa.VerifyPSS(pub, h, digest, sig, rsaPSSOptions)
+	}
+	return rsa.VerifyPKCS1v15(pub, h, digest, sig)
+}
+
+func stripAppPrefix(b []byte) []byte {
+	const prefix = "application/"
+	if len(b) >= len(prefix) {
+		match := true
+		for i := 0; i < len(prefix); i++ {
+			c := b[i]
+			if c >= 'A' && c <= 'Z' {
+				c |= 0x20
+			}
+			if c != prefix[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return b[len(prefix):]
+		}
+	}
+	return b
+}
+
+func normalizeMediaType(s string) []byte {
+	b := stripAppPrefix([]byte(s))
+	out := make([]byte, len(b))
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			c |= 0x20
+		}
+		out[i] = c
+	}
+	return out
+}
+
+func matchMediaType(val, expectedLower []byte) bool {
+	var buf [64]byte
+	val = unescapeShort(val, &buf)
+	val = stripAppPrefix(val)
+	if len(val) != len(expectedLower) {
+		return false
+	}
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if c >= 'A' && c <= 'Z' {
+			c |= 0x20
+		}
+		if c != expectedLower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func newVerifier(secret []byte, opts Options) (*Verifier, error) {
@@ -458,7 +623,7 @@ func newVerifier(secret []byte, opts Options) (*Verifier, error) {
 		sigDecLen = 132
 		sigEncLen = 176
 		defaultHdrDot = encodedES512HeaderDot
-	case AlgRS256:
+	case AlgRS256, AlgRS384, AlgRS512, AlgPS256, AlgPS384, AlgPS512:
 		sigDecLen = 256
 		if opts.RSAPublicKey != nil {
 			sigDecLen = opts.RSAPublicKey.Size()
@@ -466,7 +631,20 @@ func newVerifier(secret []byte, opts Options) (*Verifier, error) {
 			sigDecLen = opts.RSAPrivateKey.Size()
 		}
 		sigEncLen = base64.RawURLEncoding.EncodedLen(sigDecLen)
-		defaultHdrDot = encodedRS256HeaderDot
+		switch alg {
+		case AlgRS256:
+			defaultHdrDot = encodedRS256HeaderDot
+		case AlgRS384:
+			defaultHdrDot = encodedRS384HeaderDot
+		case AlgRS512:
+			defaultHdrDot = encodedRS512HeaderDot
+		case AlgPS256:
+			defaultHdrDot = encodedPS256HeaderDot
+		case AlgPS384:
+			defaultHdrDot = encodedPS384HeaderDot
+		default:
+			defaultHdrDot = encodedPS512HeaderDot
+		}
 	default:
 		alg = AlgHS256
 		sigDecLen = 32
@@ -474,12 +652,20 @@ func newVerifier(secret []byte, opts Options) (*Verifier, error) {
 		defaultHdrDot = encodedHS256HeaderDot
 	}
 
-	if opts.ActiveKeyID != "" {
+	if opts.ActiveKeyID != "" || opts.ExpectedType != "" {
+		typStr := "JWT"
+		if opts.ExpectedType != "" {
+			typStr = opts.ExpectedType
+		}
 		var hdrJSON []byte
 		hdrJSON = append(hdrJSON, `{"alg":"`...)
 		hdrJSON = append(hdrJSON, string(alg)...)
-		hdrJSON = append(hdrJSON, `","typ":"JWT","kid":`...)
-		hdrJSON = AppendEscapedJSON(hdrJSON, opts.ActiveKeyID)
+		hdrJSON = append(hdrJSON, `","typ":`...)
+		hdrJSON = AppendEscapedJSON(hdrJSON, typStr)
+		if opts.ActiveKeyID != "" {
+			hdrJSON = append(hdrJSON, `,"kid":`...)
+			hdrJSON = AppendEscapedJSON(hdrJSON, opts.ActiveKeyID)
+		}
 		hdrJSON = append(hdrJSON, '}')
 		defaultHdrDot = base64.RawURLEncoding.EncodeToString(hdrJSON) + "."
 	}
@@ -499,13 +685,20 @@ func newVerifier(secret []byte, opts Options) (*Verifier, error) {
 		rsaPub = cloneRSAPublicKey(&opts.RSAPrivateKey.PublicKey)
 	}
 
+	defaultHdrDotBytes := []byte(defaultHdrDot)
+	var canonicalHdr []byte
+	if opts.ActiveKeyID == "" && base64.RawURLEncoding.DecodedLen(len(defaultHdrDotBytes)-1) <= hdrSize {
+		canonicalHdr = defaultHdrDotBytes[:len(defaultHdrDotBytes)-1]
+	}
+
 	v := &Verifier{
 		alg:                   alg,
 		algBytes:              []byte(alg),
 		sigDecodedLen:         sigDecLen,
 		sigEncodedLen:         sigEncLen,
 		encodedHeaderDot:      defaultHdrDot,
-		encodedHeaderDotBytes: []byte(defaultHdrDot),
+		encodedHeaderDotBytes: defaultHdrDotBytes,
+		canonicalHdr:          canonicalHdr,
 		secret:                append([]byte(nil), secret...),
 		edPub:                 append(ed25519.PublicKey(nil), edPub...),
 		edPriv:                append(ed25519.PrivateKey(nil), opts.Ed25519PrivateKey...),
@@ -534,6 +727,9 @@ func newVerifier(secret []byte, opts Options) (*Verifier, error) {
 	if opts.ExpectedAudience != "" {
 		v.expectedAud = []byte(opts.ExpectedAudience)
 	}
+	if opts.ExpectedType != "" {
+		v.expectedTyp = normalizeMediaType(opts.ExpectedType)
+	}
 	v.pool.New = func() any {
 		return v.NewScratch()
 	}
@@ -552,7 +748,7 @@ func validateConfig(secret []byte, alg Algorithm, opts Options) error {
 		minHS = 48
 	case AlgHS512:
 		minHS = 64
-	case AlgEdDSA, AlgES256, AlgES384, AlgES512, AlgRS256:
+	case AlgEdDSA, AlgES256, AlgES384, AlgES512, AlgRS256, AlgRS384, AlgRS512, AlgPS256, AlgPS384, AlgPS512:
 	default:
 		return invalid("unsupported algorithm %q", string(alg))
 	}
@@ -652,29 +848,35 @@ func validateConfig(secret []byte, alg Algorithm, opts Options) error {
 				return ErrMismatchedKeyPair
 			}
 		}
-	case alg == AlgRS256:
+	case isRSAAlgorithm(alg):
 		pub, priv := opts.RSAPublicKey, opts.RSAPrivateKey
 		if pub == nil {
 			if priv == nil && len(opts.Keys) == 0 {
 				return invalid("missing RSA key")
 			}
 		} else if !isValidRSAPublicKey(pub) {
-			return invalid("RS256 requires a valid RSA public key (2048-4096 bits, odd modulus, odd E >= 65537)")
+			return invalid("%s requires a valid RSA public key (2048-4096 bits, odd modulus, odd E >= 65537)", alg)
 		}
 		if priv != nil {
 			if err := priv.Validate(); err != nil {
-				return invalid("RS256 invalid private key: %v", err)
+				return invalid("%s invalid private key: %v", alg, err)
 			}
 			if !isValidRSAPublicKey(&priv.PublicKey) {
-				return invalid("RS256 requires a valid RSA private key (2048-4096 bits)")
+				return invalid("%s requires a valid RSA private key (2048-4096 bits)", alg)
 			}
 			if pub != nil && (priv.PublicKey.N.Cmp(pub.N) != 0 || priv.PublicKey.E != pub.E) {
 				return ErrMismatchedKeyPair
 			}
 		}
 	}
+	if opts.Leeway < 0 {
+		return invalid("Leeway must not be negative (got %v)", opts.Leeway)
+	}
 	if opts.Leeway > 0 && opts.Leeway < time.Second {
 		return invalid("Leeway must be at least 1s (got %v)", opts.Leeway)
+	}
+	if opts.ExpectedType != "" && len(normalizeMediaType(opts.ExpectedType)) == 0 {
+		return invalid("ExpectedType must not be empty")
 	}
 	return nil
 }
@@ -771,7 +973,7 @@ func validateKeysList(keys []Key, alg Algorithm, strictSecret bool) error {
 		minHS = 48
 	case AlgHS512:
 		minHS = 64
-	case AlgEdDSA, AlgES256, AlgES384, AlgES512, AlgRS256:
+	case AlgEdDSA, AlgES256, AlgES384, AlgES512, AlgRS256, AlgRS384, AlgRS512, AlgPS256, AlgPS384, AlgPS512:
 	default:
 		return invalid("unsupported algorithm %q", string(alg))
 	}
@@ -786,6 +988,9 @@ func validateKeysList(keys []Key, alg Algorithm, strictSecret bool) error {
 			return invalid("Keys[%d]: duplicate ID %q", i, k.ID)
 		}
 		seen[k.ID] = struct{}{}
+		if k.Algorithm != "" && k.Algorithm != alg {
+			return invalid("Keys[%d] (%q): key algorithm %q does not match verifier algorithm %q", i, k.ID, k.Algorithm, alg)
+		}
 		switch {
 		case isHS:
 			if len(k.Secret) == 0 {
@@ -810,9 +1015,9 @@ func validateKeysList(keys []Key, alg Algorithm, strictSecret bool) error {
 			if !isValidP521PublicKey(k.ECDSAPublic) {
 				return invalid("Keys[%d] (%q): ES512 needs a valid P-521 ECDSAPublic", i, k.ID)
 			}
-		case alg == AlgRS256:
+		case isRSAAlgorithm(alg):
 			if !isValidRSAPublicKey(k.RSAPublic) {
-				return invalid("Keys[%d] (%q): RS256 needs a valid RSA public key (2048-4096 bits)", i, k.ID)
+				return invalid("Keys[%d] (%q): %s needs a valid RSA public key (2048-4096 bits)", i, k.ID, alg)
 			}
 		}
 	}
@@ -865,7 +1070,7 @@ func (v *Verifier) CanSign() bool {
 		return len(v.edPriv) == ed25519.PrivateKeySize
 	case AlgES256, AlgES384, AlgES512:
 		return v.ecPriv != nil
-	case AlgRS256:
+	case AlgRS256, AlgRS384, AlgRS512, AlgPS256, AlgPS384, AlgPS512:
 		return v.rsaPriv != nil
 	default:
 		return len(v.secret) > 0
@@ -908,6 +1113,12 @@ func (v *Verifier) newHasher(sec []byte) hash.Hash {
 		return hmac.New(sha512.New, sec)
 	case AlgHS256:
 		return hmac.New(sha256.New, sec)
+	case AlgES256, AlgRS256, AlgPS256:
+		return sha256.New()
+	case AlgES384, AlgRS384, AlgPS384:
+		return sha512.New384()
+	case AlgES512, AlgRS512, AlgPS512:
+		return sha512.New()
 	default:
 		return nil
 	}
@@ -931,13 +1142,12 @@ func (st *Scratch) getOrInitKeyMacSlow(keyIdx int, ks *keySet, newHasher func([]
 	return newMacs[keyIdx]
 }
 
-// NewScratch allocates a new Scratch state bound to this Verifier's keys and buffer sizes.
-func (v *Verifier) NewScratch() *Scratch {
+// initScratch initializes a Scratch struct in-place so hdrBuf and payloadBuf point
+// directly to the struct's own inline arrays (preventing double allocation and false sharing).
+func (v *Verifier) initScratch(st *Scratch) {
 	ks := v.getKeySet()
-	st := &Scratch{
-		mac:        v.newHasher(v.secret),
-		keyVersion: ks.keyVersion,
-	}
+	st.mac = v.newHasher(v.secret)
+	st.keyVersion = ks.keyVersion
 	if len(ks.keys) > 0 && (v.alg == AlgHS256 || v.alg == AlgHS384 || v.alg == AlgHS512) {
 		st.keyMacs = make([]hash.Hash, len(ks.keys))
 		for i, k := range ks.keys {
@@ -954,7 +1164,13 @@ func (v *Verifier) NewScratch() *Scratch {
 	} else {
 		st.payloadBuf = make([]byte, v.maxPayloadSize)
 	}
-	return st
+}
+
+// NewScratch allocates a new Scratch state bound to this Verifier's keys and buffer sizes.
+func (v *Verifier) NewScratch() *Scratch {
+	var st Scratch
+	v.initScratch(&st)
+	return &st
 }
 
 func (v *Verifier) acquireScratch() *Scratch {
@@ -1000,7 +1216,7 @@ func (v *Verifier) SignWithScratch(dst []byte, payloadJSON []byte, st *Scratch) 
 	pEncLen := enc.EncodedLen(len(payloadJSON))
 	hdrLen := len(v.encodedHeaderDot)
 	sigEncLen := v.sigEncodedLen
-	if v.alg == AlgRS256 && v.rsaPriv != nil {
+	if isRSAAlgorithm(v.alg) && v.rsaPriv != nil {
 		sigEncLen = enc.EncodedLen(v.rsaPriv.Size())
 	}
 	totalLen := hdrLen + pEncLen + 1 + sigEncLen
@@ -1060,13 +1276,13 @@ func (v *Verifier) SignWithScratch(dst []byte, payloadJSON []byte, st *Scratch) 
 			return dst[:start], ErrSigningFailed
 		}
 		sig = st.sigBuf[:132]
-	case AlgRS256:
-		digest := sha256.Sum256(signingInput)
+	case AlgRS256, AlgRS384, AlgRS512, AlgPS256, AlgPS384, AlgPS512:
+		digest := hashDigest(v.alg, signingInput, &st.sumBuf)
 		rr := v.randReader
 		if rr == nil {
 			rr = rand.Reader
 		}
-		rsaSig, err := rsa.SignPKCS1v15(rr, v.rsaPriv, crypto.SHA256, digest[:])
+		rsaSig, err := signRSADigest(v.alg, rr, v.rsaPriv, digest)
 		if err != nil {
 			return dst[:start], ErrSigningFailed
 		}
@@ -1344,47 +1560,72 @@ func (v *Verifier) VerifyCustom(tok []byte, nowUnix int64, onClaim func(key, val
 }
 
 func (v *Verifier) validatePayloadClaims(body []byte, nowUnix int64) error {
-	expCutoff := float64(nowUnix - v.leewaySec)
-	nbfCutoff := float64(nowUnix + v.leewaySec)
+	expCutoffInt := nowUnix - v.leewaySec
+	nbfCutoffInt := nowUnix + v.leewaySec
 	matchedIss := len(v.expectedIss) == 0
 	matchedAud := len(v.expectedAud) == 0
 	sawExp := false
 	sawNbf := false
+	sawIat := false
+	sawSub := false
+	sawJti := false
 	sawIss := false
 	sawAud := false
+	first := true
+	var keyBuf [64]byte
 
 	for len(body) > 0 {
-		key, val, isStr, rest, ok := NextJSONProp(body)
+		key, val, isStr, rest, ok := nextJSONPropStrict(body, first)
 		if !ok {
 			return ErrInvalidPayload
 		}
+		first = false
 		body = rest
+		key = unescapeShort(key, &keyBuf)
 
 		switch string(key) {
 		case "exp":
 			if sawExp || isStr {
 				return ErrInvalidPayload
 			}
-			expSec, ok := ParseNumeric(val)
+			expInt, isFloat, expFloat, ok := parseNumericDate(val)
 			if !ok {
 				return ErrInvalidPayload
 			}
 			sawExp = true
-			if expCutoff >= expSec {
+			if (!isFloat && expCutoffInt >= expInt) || (isFloat && float64(expCutoffInt) >= expFloat) {
 				return ErrTokenExpired
 			}
 		case "nbf":
 			if sawNbf || isStr {
 				return ErrInvalidPayload
 			}
-			nbfSec, ok := ParseNumeric(val)
+			nbfInt, isFloat, nbfFloat, ok := parseNumericDate(val)
 			if !ok {
 				return ErrInvalidPayload
 			}
 			sawNbf = true
-			if nbfCutoff < nbfSec {
+			if (!isFloat && nbfCutoffInt < nbfInt) || (isFloat && float64(nbfCutoffInt) < nbfFloat) {
 				return ErrTokenNotValidYet
 			}
+		case "iat":
+			if sawIat || isStr {
+				return ErrInvalidPayload
+			}
+			if _, _, _, ok := parseNumericDate(val); !ok {
+				return ErrInvalidPayload
+			}
+			sawIat = true
+		case "sub":
+			if sawSub || !isStr || len(val) == 0 {
+				return ErrInvalidPayload
+			}
+			sawSub = true
+		case "jti":
+			if sawJti || !isStr {
+				return ErrInvalidPayload
+			}
+			sawJti = true
 		case "iss":
 			if sawIss {
 				return ErrInvalidPayload
@@ -1442,18 +1683,22 @@ func (v *Verifier) verifySignatureAndDecodePayload(tok []byte, st *Scratch) ([]b
 
 	enc := rawURLStrict
 
-	// 1. Decode header into scratch buffer
-	if enc.DecodedLen(len(hBytes)) > len(st.hdrBuf) {
-		return nil, ErrHeaderTooLarge
-	}
-	nHdr, err := enc.Decode(st.hdrBuf, hBytes)
-	if err != nil || nHdr == 0 {
-		return nil, ErrInvalidHeader
-	}
-	ks := v.getKeySet()
-	keyIdx, err := v.validateHeader(st.hdrBuf[:nHdr], ks)
-	if err != nil {
-		return nil, err
+	// 1. Decode and validate header (canonical header fast-path skips base64 decode & JSON parse)
+	var ks *keySet
+	keyIdx := -1
+	if len(v.canonicalHdr) == 0 || !bytes.Equal(hBytes, v.canonicalHdr) {
+		if enc.DecodedLen(len(hBytes)) > len(st.hdrBuf) {
+			return nil, ErrHeaderTooLarge
+		}
+		nHdr, err := enc.Decode(st.hdrBuf, hBytes)
+		if err != nil || nHdr == 0 {
+			return nil, ErrInvalidHeader
+		}
+		ks = v.getKeySet()
+		keyIdx, err = v.validateHeader(st.hdrBuf[:nHdr], ks)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// 2. Enforce payload size bound before signature hashing (prevents CPU DoS on oversized tokens)
@@ -1464,7 +1709,7 @@ func (v *Verifier) verifySignatureAndDecodePayload(tok []byte, st *Scratch) ([]b
 	// 3. Decode signature into scratch buffer
 	var rsaPub *rsa.PublicKey
 	expectedSigLen := v.sigDecodedLen
-	if v.alg == AlgRS256 {
+	if isRSAAlgorithm(v.alg) {
 		if keyIdx >= 0 {
 			rsaPub = ks.keys[keyIdx].rsaPublic
 		} else {
@@ -1543,9 +1788,9 @@ func (v *Verifier) verifySignatureAndDecodePayload(tok []byte, st *Scratch) ([]b
 		if !ecdsa.VerifyASN1(pub, digest[:], derSig) {
 			return nil, ErrInvalidSignature
 		}
-	case AlgRS256:
-		digest := sha256.Sum256(tok[:signingInputLen])
-		if err := rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, digest[:], st.sigBuf[:nSig]); err != nil {
+	case AlgRS256, AlgRS384, AlgRS512, AlgPS256, AlgPS384, AlgPS512:
+		digest := hashDigest(v.alg, tok[:signingInputLen], &st.sumBuf)
+		if err := verifyRSADigest(v.alg, rsaPub, digest, st.sigBuf[:nSig]); err != nil {
 			return nil, ErrInvalidSignature
 		}
 	default:
@@ -1591,27 +1836,19 @@ func (v *Verifier) validateHeader(h []byte, optKS ...*keySet) (int, error) {
 	hasKid := false
 	keyIdx := -1
 	first := true
+	var keyBuf [64]byte
+	targetTyp := jwtLower
+	if len(v.expectedTyp) > 0 {
+		targetTyp = v.expectedTyp
+	}
 	for len(body) > 0 {
-		if first {
-			if body[0] != '"' {
-				return -1, ErrInvalidHeader
-			}
-			first = false
-		} else {
-			if body[0] != ',' {
-				return -1, ErrInvalidHeader
-			}
-			afterComma := trimJSONWS(body[1:])
-			if len(afterComma) == 0 || afterComma[0] != '"' {
-				return -1, ErrInvalidHeader
-			}
-			body = afterComma
-		}
-		key, val, isStr, rest, ok := NextJSONProp(body)
+		key, val, isStr, rest, ok := nextJSONPropStrict(body, first)
 		if !ok {
 			return -1, ErrInvalidHeader
 		}
-		body = trimJSONWS(rest)
+		first = false
+		body = rest
+		key = unescapeShort(key, &keyBuf)
 		switch string(key) {
 		case "alg":
 			if hasAlg || !isStr || string(val) != string(v.algBytes) {
@@ -1619,7 +1856,7 @@ func (v *Verifier) validateHeader(h []byte, optKS ...*keySet) (int, error) {
 			}
 			hasAlg = true
 		case "typ":
-			if hasTyp || !isStr || len(val) != 3 || (val[0]|0x20) != 'j' || (val[1]|0x20) != 'w' || (val[2]|0x20) != 't' {
+			if hasTyp || !isStr || !matchMediaType(val, targetTyp) {
 				return -1, ErrInvalidHeader
 			}
 			hasTyp = true
@@ -1651,7 +1888,7 @@ func (v *Verifier) validateHeader(h []byte, optKS ...*keySet) (int, error) {
 			}
 		}
 	}
-	if !hasAlg {
+	if !hasAlg || (len(v.expectedTyp) > 0 && !hasTyp) {
 		return -1, ErrInvalidHeader
 	}
 	return keyIdx, nil
@@ -1669,52 +1906,56 @@ func (v *Verifier) parseStandardClaims(b []byte, now int64, out *Claims) error {
 		return ErrInvalidPayload
 	}
 
-	expCutoff := float64(now - v.leewaySec)
-	nbfCutoff := float64(now + v.leewaySec)
+	expCutoffInt := now - v.leewaySec
+	nbfCutoffInt := now + v.leewaySec
+	first := true
+	var keyBuf [64]byte
 
 	for len(body) > 0 {
-		key, val, isStr, rest, ok := NextJSONProp(body)
+		key, val, isStr, rest, ok := nextJSONPropStrict(body, first)
 		if !ok {
 			return ErrInvalidPayload
 		}
+		first = false
 		body = rest
+		key = unescapeShort(key, &keyBuf)
 
 		switch string(key) {
 		case "exp":
 			if out.HasExp || isStr {
 				return ErrInvalidPayload
 			}
-			expSec, ok := ParseNumeric(val)
+			expInt, isFloat, expFloat, ok := parseNumericDate(val)
 			if !ok {
 				return ErrInvalidPayload
 			}
-			out.ExpiresAt = int64(expSec)
+			out.ExpiresAt = expInt
 			out.HasExp = true
-			if expCutoff >= expSec {
+			if (!isFloat && expCutoffInt >= expInt) || (isFloat && float64(expCutoffInt) >= expFloat) {
 				return ErrTokenExpired
 			}
 		case "nbf":
 			if out.HasNbf || isStr {
 				return ErrInvalidPayload
 			}
-			nbfSec, ok := ParseNumeric(val)
+			nbfInt, isFloat, nbfFloat, ok := parseNumericDate(val)
 			if !ok {
 				return ErrInvalidPayload
 			}
-			out.NotBefore = int64(nbfSec)
+			out.NotBefore = nbfInt
 			out.HasNbf = true
-			if nbfCutoff < nbfSec {
+			if (!isFloat && nbfCutoffInt < nbfInt) || (isFloat && float64(nbfCutoffInt) < nbfFloat) {
 				return ErrTokenNotValidYet
 			}
 		case "iat":
 			if out.HasIat || isStr {
 				return ErrInvalidPayload
 			}
-			iatSec, ok := ParseNumeric(val)
+			iatInt, _, _, ok := parseNumericDate(val)
 			if !ok {
 				return ErrInvalidPayload
 			}
-			out.IssuedAt = int64(iatSec)
+			out.IssuedAt = iatInt
 			out.HasIat = true
 		case "sub":
 			if out.HasSub || !isStr || len(val) == 0 {
@@ -1820,9 +2061,56 @@ func equalJSONString(raw, expected []byte) bool {
 }
 
 func equalJSONStringEscaped(raw, expected []byte) bool {
-	var buf [MaxPayloadSize]byte
-	n := copy(buf[:], raw)
-	return string(UnescapeJSONInPlace(buf[:n])) == string(expected)
+	var tmp [4]byte
+	ei := 0
+	for r := 0; r < len(raw); r++ {
+		if raw[r] == '\\' && r+1 < len(raw) {
+			r++
+			var ch byte
+			switch raw[r] {
+			case '"', '\\', '/':
+				ch = raw[r]
+			case 'b':
+				ch = '\b'
+			case 'f':
+				ch = '\f'
+			case 'n':
+				ch = '\n'
+			case 'r':
+				ch = '\r'
+			case 't':
+				ch = '\t'
+			case 'u':
+				h0, h1, h2, h3 := hexLut[raw[r+1]], hexLut[raw[r+2]], hexLut[raw[r+3]], hexLut[raw[r+4]]
+				cp := (rune(h0) << 12) | (rune(h1) << 8) | (rune(h2) << 4) | rune(h3)
+				r += 4
+				if cp >= 0xD800 && cp <= 0xDBFF && r+6 < len(raw) && raw[r+1] == '\\' && raw[r+2] == 'u' {
+					l0, l1, l2, l3 := hexLut[raw[r+3]], hexLut[raw[r+4]], hexLut[raw[r+5]], hexLut[raw[r+6]]
+					low := (rune(l0) << 12) | (rune(l1) << 8) | (rune(l2) << 4) | rune(l3)
+					if low >= 0xDC00 && low <= 0xDFFF {
+						cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00)
+						r += 6
+					}
+				}
+				n := encodeRuneToUTF8(tmp[:], cp)
+				if ei+n > len(expected) || !bytes.Equal(tmp[:n], expected[ei:ei+n]) {
+					return false
+				}
+				ei += n
+				continue
+			}
+			if ei >= len(expected) || expected[ei] != ch {
+				return false
+			}
+			ei++
+		} else {
+			if ei >= len(expected) || expected[ei] != raw[r] {
+				return false
+			}
+			ei++
+		}
+	}
+	return ei == len(expected)
 }
 
 func matchAudienceClaim(val []byte, isStr bool, expectedAud []byte, capturedOut *[]byte) bool {
@@ -1845,7 +2133,7 @@ func matchAudienceClaim(val []byte, isStr bool, expectedAud []byte, capturedOut 
 	matched := len(expectedAud) == 0
 	first := true
 	for len(arrBody) > 0 {
-		elem, elemIsStr, rest, ok := NextArrayElement(arrBody)
+		elem, elemIsStr, rest, ok := nextArrayElementStrict(arrBody, first)
 		if !ok || !elemIsStr {
 			return false
 		}

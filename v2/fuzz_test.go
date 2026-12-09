@@ -97,3 +97,72 @@ func FuzzScannerDifferential(f *testing.F) {
 		}
 	})
 }
+
+// FuzzVerify tests full token verification on arbitrary byte inputs to guarantee
+// zero panics, zero hangs, and strict fail-closed behavior.
+func FuzzVerify(f *testing.F) {
+	v, err := New([]byte("01234567890123456789012345678901"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	tok, err := v.SignClaims(nil, StandardClaims{Subject: "alice", ExpiresAt: 2000000000})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(tok)
+	f.Add([]byte("a.b.c"))
+	f.Add([]byte(".."))
+	f.Add([]byte(""))
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var c Claims
+		_ = v.Verify(data, 1700000000, &c)
+		_ = v.VerifyAndIterate(data, 1700000000, func(_, _ []byte, _ bool) bool { return true })
+	})
+}
+
+// FuzzVerifySplit verifies that splitting any input at any offset produces the exact
+// same error result as contiguous Verify.
+func FuzzVerifySplit(f *testing.F) {
+	v, err := New([]byte("01234567890123456789012345678901"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	tok, err := v.SignClaims(nil, StandardClaims{Subject: "alice", ExpiresAt: 2000000000})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(tok, len(tok)/2)
+	f.Add(tok, 0)
+	f.Add(tok, len(tok))
+	f.Add([]byte("a.b.c"), 2)
+
+	f.Fuzz(func(t *testing.T, data []byte, cut int) {
+		if len(data) == 0 {
+			return
+		}
+		if cut < 0 {
+			cut = -cut
+		}
+		cut = cut % (len(data) + 1)
+		var c1, c2 Claims
+		err1 := v.Verify(data, 1700000000, &c1)
+		err2 := v.VerifySplit(data[:cut], data[cut:], 1700000000, &c2)
+		if (err1 == nil) != (err2 == nil) || (err1 != nil && err1.Error() != err2.Error()) {
+			t.Fatalf("Verify vs VerifySplit mismatch at cut=%d: err1=%v err2=%v", cut, err1, err2)
+		}
+	})
+}
+
+// FuzzParseJWKS tests ParseJWKS against arbitrary JSON/non-JSON inputs to ensure
+// zero panics and strict RFC 7517 / RFC 8259 fail-closed parsing.
+func FuzzParseJWKS(f *testing.F) {
+	f.Add([]byte(`{"keys":[{"kty":"oct","kid":"k1","k":"MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE"}]}`))
+	f.Add([]byte(`{"keys":[]}`))
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`{"keys":[{"kty":"RSA","kid":"r1","n":"AA","e":"AQAB"}]}`))
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _ = ParseJWKS(data)
+	})
+}

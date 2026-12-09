@@ -1,7 +1,9 @@
 package zerojwt
 
 import (
+	"bytes"
 	"encoding/binary"
+	"math"
 )
 
 var (
@@ -119,6 +121,55 @@ func NextArrayElement(b []byte) (val []byte, isStr bool, rest []byte, ok bool) {
 		return nil, false, nil, false
 	}
 	return val, isStr, trimJSONWS(b[nextIdx:]), true
+}
+
+// nextJSONPropStrict enforces strict RFC 8259 comma and key-start grammar between
+// object members: no leading comma, no missing comma, no duplicate comma, no trailing comma.
+func nextJSONPropStrict(body []byte, first bool) (key, val []byte, isStr bool, rest []byte, ok bool) {
+	if !first {
+		if body[0] != ',' {
+			return nil, nil, false, nil, false
+		}
+		body = trimJSONWS(body[1:])
+		if len(body) == 0 {
+			return nil, nil, false, nil, false
+		}
+	}
+	if body[0] != '"' {
+		return nil, nil, false, nil, false
+	}
+	key, val, isStr, rest, ok = NextJSONProp(body)
+	if !ok {
+		return nil, nil, false, nil, false
+	}
+	return key, val, isStr, trimJSONWS(rest), true
+}
+
+// nextArrayElementStrict enforces strict RFC 8259 comma grammar between JSON array elements.
+func nextArrayElementStrict(body []byte, first bool) (val []byte, isStr bool, rest []byte, ok bool) {
+	if !first {
+		if body[0] != ',' {
+			return nil, false, nil, false
+		}
+		body = trimJSONWS(body[1:])
+		if len(body) == 0 {
+			return nil, false, nil, false
+		}
+	}
+	if body[0] == ',' {
+		return nil, false, nil, false
+	}
+	return NextArrayElement(body)
+}
+
+// unescapeShort unescapes a short JSON string (e.g. object key or media type) into a
+// caller-provided stack buffer without mutating the source slice or allocating on the heap.
+func unescapeShort(raw []byte, buf *[64]byte) []byte {
+	if bytes.IndexByte(raw, '\\') < 0 || len(raw) > len(buf) {
+		return raw
+	}
+	n := copy(buf[:], raw)
+	return UnescapeJSONInPlace(buf[:n])
 }
 
 func scanJSONPrimitive(b []byte, i int) (nextIdx int, isStr bool, ok bool) {
@@ -423,6 +474,7 @@ func ParseNumeric(b []byte) (float64, bool) {
 }
 
 // ParseJSONNumber converts a JSON numeric byte slice to float64 without allocations.
+// It strictly enforces RFC 8259 §6 (no leading zeros) and rejects float64 overflow/Inf.
 func ParseJSONNumber(b []byte) (float64, bool) {
 	if len(b) == 0 {
 		return 0, false
@@ -437,16 +489,34 @@ func ParseJSONNumber(b []byte) (float64, bool) {
 		}
 	}
 	var intPart uint64
-	hasInt := false
-	for i < len(b) && b[i] >= '0' && b[i] <= '9' {
-		hasInt = true
-		intPart = intPart*10 + uint64(b[i]-'0')
+	var res float64
+	overflowInt := false
+	if b[i] == '0' {
 		i++
-	}
-	if !hasInt {
+		if i < len(b) && b[i] >= '0' && b[i] <= '9' {
+			return 0, false
+		}
+	} else if b[i] >= '1' && b[i] <= '9' {
+		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+			d := uint64(b[i] - '0')
+			if !overflowInt {
+				if intPart >= 1000000000000000000 {
+					overflowInt = true
+					res = float64(intPart)*10 + float64(d)
+				} else {
+					intPart = intPart*10 + d
+				}
+			} else {
+				res = res*10 + float64(d)
+			}
+			i++
+		}
+	} else {
 		return 0, false
 	}
-	res := float64(intPart)
+	if !overflowInt {
+		res = float64(intPart)
+	}
 
 	// Fraction
 	if i < len(b) && b[i] == '.' {
@@ -457,8 +527,10 @@ func ParseJSONNumber(b []byte) (float64, bool) {
 		frac := 0.0
 		div := 1.0
 		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
-			frac = frac*10 + float64(b[i]-'0')
-			div *= 10
+			if div < 1e18 {
+				frac = frac*10 + float64(b[i]-'0')
+				div *= 10
+			}
 			i++
 		}
 		res += frac / div
@@ -479,30 +551,64 @@ func ParseJSONNumber(b []byte) (float64, bool) {
 		}
 		expStart := i
 		expVal := 0
+		expOverflow := false
 		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
-			expVal = expVal*10 + int(b[i]-'0')
+			if expVal <= 308 {
+				expVal = expVal*10 + int(b[i]-'0')
+			} else {
+				expOverflow = true
+			}
 			i++
 		}
 		if i == expStart {
 			return 0, false
 		}
-		mult := 1.0
-		for k := 0; k < expVal && mult < 1e300; k++ {
-			mult *= 10
-		}
-		if expNeg {
-			res /= mult
+		if expOverflow || expVal > 308 {
+			if expNeg {
+				res = 0
+			} else if res != 0 {
+				return 0, false
+			}
+		} else if expNeg {
+			res /= math.Pow10(expVal)
 		} else {
-			res *= mult
+			res *= math.Pow10(expVal)
 		}
 	}
-	if i != len(b) {
+	if i != len(b) || math.IsInf(res, 0) || math.IsNaN(res) {
 		return 0, false
 	}
 	if neg {
 		res = -res
 	}
 	return res, true
+}
+
+// parseNumericDate parses an RFC 7519 NumericDate with an integer-only fast path
+// (zero float64 math for standard Unix second timestamps) and a ParseJSONNumber
+// fallback for fractional or scientific-notation timestamps.
+func parseNumericDate(val []byte) (intVal int64, isFloat bool, floatVal float64, ok bool) {
+	n := len(val)
+	if n > 0 && n <= 18 && (n == 1 || val[0] != '0') {
+		var v int64
+		allDigits := true
+		for i := 0; i < n; i++ {
+			d := val[i] - '0'
+			if d > 9 {
+				allDigits = false
+				break
+			}
+			v = v*10 + int64(d)
+		}
+		if allDigits {
+			return v, false, 0, true
+		}
+	}
+	f, valid := ParseJSONNumber(val)
+	if !valid || f < -9223372036854775808.0 || f >= 9223372036854775808.0 {
+		return 0, false, 0, false
+	}
+	return int64(f), true, f, true
 }
 
 // ParsePositiveInt parses a strictly positive 64-bit integer from a byte slice of digits.

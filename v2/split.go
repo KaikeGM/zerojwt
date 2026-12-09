@@ -2,13 +2,10 @@ package zerojwt
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/sha512"
 	"time"
 )
 
@@ -251,7 +248,7 @@ func (v *Verifier) verifySplitSignatureAndDecodePayload(head, tail []byte, st *S
 	// 3. Decode signature
 	var rsaPub *rsa.PublicKey
 	expectedSigLen := v.sigDecodedLen
-	if v.alg == AlgRS256 {
+	if isRSAAlgorithm(v.alg) {
 		if keyIdx >= 0 {
 			rsaPub = ks.keys[keyIdx].rsaPublic
 		} else {
@@ -297,9 +294,8 @@ func (v *Verifier) verifySplitSignatureAndDecodePayload(head, tail []byte, st *S
 		if !ok {
 			return nil, ErrInvalidSignature
 		}
-		signInput := stitchSigningInput(st, signingPart1, signingPart2)
-		digest := sha256.Sum256(signInput)
-		if !ecdsa.VerifyASN1(pub, digest[:], derSig) {
+		digest := streamHashSplit(st, signingPart1, signingPart2)
+		if !ecdsa.VerifyASN1(pub, digest, derSig) {
 			return nil, ErrInvalidSignature
 		}
 	case AlgES384:
@@ -314,9 +310,8 @@ func (v *Verifier) verifySplitSignatureAndDecodePayload(head, tail []byte, st *S
 		if !ok {
 			return nil, ErrInvalidSignature
 		}
-		signInput := stitchSigningInput(st, signingPart1, signingPart2)
-		digest := sha512.Sum384(signInput)
-		if !ecdsa.VerifyASN1(pub, digest[:], derSig) {
+		digest := streamHashSplit(st, signingPart1, signingPart2)
+		if !ecdsa.VerifyASN1(pub, digest, derSig) {
 			return nil, ErrInvalidSignature
 		}
 	case AlgES512:
@@ -331,15 +326,13 @@ func (v *Verifier) verifySplitSignatureAndDecodePayload(head, tail []byte, st *S
 		if !ok {
 			return nil, ErrInvalidSignature
 		}
-		signInput := stitchSigningInput(st, signingPart1, signingPart2)
-		digest := sha512.Sum512(signInput)
-		if !ecdsa.VerifyASN1(pub, digest[:], derSig) {
+		digest := streamHashSplit(st, signingPart1, signingPart2)
+		if !ecdsa.VerifyASN1(pub, digest, derSig) {
 			return nil, ErrInvalidSignature
 		}
-	case AlgRS256:
-		signInput := stitchSigningInput(st, signingPart1, signingPart2)
-		digest := sha256.Sum256(signInput)
-		if err := rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, digest[:], st.sigBuf[:nSig]); err != nil {
+	case AlgRS256, AlgRS384, AlgRS512, AlgPS256, AlgPS384, AlgPS512:
+		digest := streamHashSplit(st, signingPart1, signingPart2)
+		if err := verifyRSADigest(v.alg, rsaPub, digest, st.sigBuf[:nSig]); err != nil {
 			return nil, ErrInvalidSignature
 		}
 	default:
@@ -370,6 +363,15 @@ func (v *Verifier) verifySplitSignatureAndDecodePayload(head, tail []byte, st *S
 	}
 
 	return st.payloadBuf[:nPl], nil
+}
+
+func streamHashSplit(st *Scratch, part1, part2 []byte) []byte {
+	st.mac.Reset()
+	_, _ = st.mac.Write(part1)
+	if len(part2) > 0 {
+		_, _ = st.mac.Write(part2)
+	}
+	return st.mac.Sum(st.sumBuf[:0])
 }
 
 func stitchSigningInput(st *Scratch, part1, part2 []byte) []byte {

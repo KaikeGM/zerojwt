@@ -192,6 +192,39 @@ func TestZeroAllocations(t *testing.T) {
 	if edDoSAllocs != 0 {
 		t.Fatalf("expected 0 allocs rejecting oversized EdDSA split payload, got %v", edDoSAllocs)
 	}
+
+	// 9. VerifyString and VerifyBearerString: 0 allocs
+	tokStr := string(tok)
+	vsAllocs := testing.AllocsPerRun(100, func() {
+		if err := v.VerifyString(tokStr, now, &claims); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if vsAllocs != 0 {
+		t.Fatalf("expected 0 allocs in VerifyString, got %v", vsAllocs)
+	}
+
+	bearerStr := "Bearer " + tokStr
+	vbsAllocs := testing.AllocsPerRun(100, func() {
+		if err := v.VerifyBearerString(bearerStr, now, &claims); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if vbsAllocs != 0 {
+		t.Fatalf("expected 0 allocs in VerifyBearerString, got %v", vbsAllocs)
+	}
+
+	// 10. SignToIOV (HS256): 0 allocs
+	var iov [2][]byte
+	iovDst := make([]byte, 0, 512)
+	iovAllocs := testing.AllocsPerRun(100, func() {
+		if err := v.SignToIOV(iovDst[:0], payload, &iov); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if iovAllocs != 0 {
+		t.Fatalf("expected 0 allocs in SignToIOV, got %v", iovAllocs)
+	}
 }
 
 func BenchmarkVerifyHS256(b *testing.B) {
