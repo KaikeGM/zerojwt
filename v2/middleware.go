@@ -8,18 +8,69 @@ import (
 
 type claimsContextKey struct{}
 
+// MiddlewareOptions configures token extraction and error handling for
+// ProtectFuncWithOptions and MiddlewareWithOptions.
+type MiddlewareOptions struct {
+	// CustomHeader is an optional alternative header containing the raw JWT token
+	// (e.g. "X-Auth-Token") checked when the Authorization Bearer header is absent.
+	CustomHeader string
+
+	// CookieName is an optional cookie name to extract the raw JWT token from
+	// when the Authorization Bearer header (and CustomHeader, if set) is absent.
+	CookieName string
+
+	// WWWAuthenticate is an optional WWW-Authenticate response header value
+	// (e.g. `Bearer realm="api"`) sent on 401 Unauthorized when OnError is nil.
+	WWWAuthenticate string
+
+	// OnError is an optional callback invoked when token extraction or verification fails.
+	// Callers can use errors.Is(err, ErrTokenExpired) etc. to emit custom JSON or RFC 6750 responses.
+	// When nil, a plain 401 Unauthorized response is written.
+	OnError func(w http.ResponseWriter, r *http.Request, err error)
+}
+
+func (v *Verifier) verifyHTTPRequest(r *http.Request, now int64, customHeader, cookieName string, claims *Claims) error {
+	if auth := r.Header.Get("Authorization"); len(auth) > len(bearerPrefix) {
+		return v.VerifyBearerString(auth, now, claims)
+	}
+	if customHeader != "" {
+		if tok := r.Header.Get(customHeader); tok != "" {
+			return v.VerifyString(tok, now, claims)
+		}
+	}
+	if cookieName != "" {
+		if cookie, err := r.Cookie(cookieName); err == nil && len(cookie.Value) > 0 {
+			return v.VerifyString(cookie.Value, now, claims)
+		}
+	}
+	return ErrMissingBearer
+}
+
+func writeMiddlewareError(w http.ResponseWriter, r *http.Request, err error, wwwAuth string, onError func(http.ResponseWriter, *http.Request, error)) {
+	if onError != nil {
+		onError(w, r, err)
+		return
+	}
+	if wwwAuth != "" {
+		w.Header().Set("WWW-Authenticate", wwwAuth)
+	}
+	http.Error(w, "Unauthorized", http.StatusUnauthorized)
+}
+
 // ProtectFunc wraps a handler that receives stack-allocated *Claims directly,
 // achieving 0 B/op and 0 allocs/op per authenticated HTTP request.
 func (v *Verifier) ProtectFunc(next func(w http.ResponseWriter, r *http.Request, claims *Claims)) http.HandlerFunc {
+	return v.ProtectFuncWithOptions(MiddlewareOptions{}, next)
+}
+
+// ProtectFuncWithOptions wraps a handler that receives stack-allocated *Claims directly
+// with configurable token extraction (Bearer, custom header, cookie) and error handling,
+// achieving 0 B/op and 0 allocs/op on authenticated requests.
+func (v *Verifier) ProtectFuncWithOptions(opts MiddlewareOptions, next func(w http.ResponseWriter, r *http.Request, claims *Claims)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		if len(auth) <= len(bearerPrefix) {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
 		var claims Claims
-		if err := v.VerifyBearerStringNow(auth, &claims); err != nil {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		if err := v.verifyHTTPRequest(r, time.Now().Unix(), opts.CustomHeader, opts.CookieName, &claims); err != nil {
+			writeMiddlewareError(w, r, err, opts.WWWAuthenticate, opts.OnError)
 			return
 		}
 		next(w, r, &claims)
@@ -29,15 +80,16 @@ func (v *Verifier) ProtectFunc(next func(w http.ResponseWriter, r *http.Request,
 // Middleware provides a standard net/http compatible middleware that validates
 // the Authorization: Bearer <token> header and attaches *Claims to the request's context.Context.
 func (v *Verifier) Middleware(next http.Handler) http.Handler {
+	return v.MiddlewareWithOptions(MiddlewareOptions{}, next)
+}
+
+// MiddlewareWithOptions provides a standard net/http compatible middleware with configurable
+// token extraction (Bearer, custom header, cookie) and error handling.
+func (v *Verifier) MiddlewareWithOptions(opts MiddlewareOptions, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		if len(auth) <= len(bearerPrefix) {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
 		var claims Claims
-		if err := v.VerifyBearerStringNow(auth, &claims); err != nil {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		if err := v.verifyHTTPRequest(r, time.Now().Unix(), opts.CustomHeader, opts.CookieName, &claims); err != nil {
+			writeMiddlewareError(w, r, err, opts.WWWAuthenticate, opts.OnError)
 			return
 		}
 		ctx := context.WithValue(r.Context(), claimsContextKey{}, &claims)
@@ -78,6 +130,11 @@ type ForwardAuthOptions struct {
 	// PopulateHeaders is an optional callback to populate additional response headers
 	// from custom claims or standard claims before returning 200 OK.
 	PopulateHeaders func(w http.ResponseWriter, r *http.Request, claims *Claims)
+
+	// OnError is an optional callback invoked when token extraction, verification,
+	// or header control-byte validation fails. When nil, a 401 Unauthorized response
+	// with `WWW-Authenticate: Bearer error="unauthorized"` is written.
+	OnError func(w http.ResponseWriter, r *http.Request, err error)
 }
 
 // ForwardAuthHandler returns an http.HandlerFunc designed for edge reverse proxies
@@ -101,42 +158,15 @@ func (v *Verifier) ForwardAuthHandler(opts ...ForwardAuthOptions) http.HandlerFu
 	}
 
 	return func(w http.ResponseWriter, r *http.Request) {
-		var (
-			claims Claims
-			err    error
-			now    = time.Now().Unix()
-		)
-
-		unauthorized := func() {
-			w.Header().Set("WWW-Authenticate", `Bearer error="unauthorized"`)
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		}
-
-		auth := r.Header.Get("Authorization")
-		if len(auth) > len(bearerPrefix) {
-			err = v.VerifyBearerString(auth, now, &claims)
-		} else if opt.CustomHeader != "" && r.Header.Get(opt.CustomHeader) != "" {
-			err = v.VerifyString(r.Header.Get(opt.CustomHeader), now, &claims)
-		} else if opt.CookieName != "" {
-			if cookie, cErr := r.Cookie(opt.CookieName); cErr == nil && len(cookie.Value) > 0 {
-				err = v.VerifyString(cookie.Value, now, &claims)
-			} else {
-				unauthorized()
-				return
-			}
-		} else {
-			unauthorized()
-			return
-		}
-
-		if err != nil {
-			unauthorized()
+		var claims Claims
+		if err := v.verifyHTTPRequest(r, time.Now().Unix(), opt.CustomHeader, opt.CookieName, &claims); err != nil {
+			writeMiddlewareError(w, r, err, `Bearer error="unauthorized"`, opt.OnError)
 			return
 		}
 
 		if (claims.HasUsername && hasHTTPHeaderControlByte(claims.Username())) ||
 			(claims.HasSub && hasHTTPHeaderControlByte(claims.Subject())) {
-			unauthorized()
+			writeMiddlewareError(w, r, ErrInvalidPayload, `Bearer error="unauthorized"`, opt.OnError)
 			return
 		}
 

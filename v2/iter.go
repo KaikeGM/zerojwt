@@ -1,6 +1,10 @@
 package zerojwt
 
-import "iter"
+import (
+	"encoding/binary"
+	"iter"
+	"time"
+)
 
 // ArrayElements returns an iter.Seq2[[]byte, bool] (element, isString) that traverses
 // a raw JSON array (e.g. `["admin", "user"]`) in-place with guaranteed 0 B/op and 0 allocs/op.
@@ -144,6 +148,54 @@ func (v *Verifier) Iter(tok []byte, now int64) iter.Seq2[JSONProp, error] {
 		st := v.acquireScratch()
 		v.IterWithScratch(tok, now, st)(yield)
 		v.releaseScratch(st)
+	}
+}
+
+func (v *Verifier) iterRun(tok []byte, now int64, yield func(JSONProp, error) bool) {
+	st := v.acquireScratch()
+	v.IterWithScratch(tok, now, st)(yield)
+	v.releaseScratch(st)
+}
+
+func (v *Verifier) iterBearerStringNow(authHeader string, yield func(JSONProp, error) bool) {
+	b := stringToBytesRO(authHeader)
+	if len(b) < 7 ||
+		(binary.LittleEndian.Uint32(b[:4])|0x20202020) != 0x72616562 ||
+		(binary.LittleEndian.Uint16(b[4:6])|0x2020) != 0x7265 ||
+		b[6] != ' ' {
+		yield(JSONProp{}, ErrMissingBearer)
+		return
+	}
+	v.iterRun(b[7:], time.Now().Unix(), yield)
+}
+
+// IterNow is identical to Iter but uses the current system Unix timestamp (time.Now().Unix()).
+func (v *Verifier) IterNow(tok []byte) iter.Seq2[JSONProp, error] {
+	return func(yield func(JSONProp, error) bool) {
+		v.iterRun(tok, time.Now().Unix(), yield)
+	}
+}
+
+// IterString is identical to Iter but accepts a JWT token as a string with 0 B/op and 0 allocs/op on Go 1.24+.
+func (v *Verifier) IterString(tok string, now int64) iter.Seq2[JSONProp, error] {
+	return func(yield func(JSONProp, error) bool) {
+		v.iterRun(stringToBytesRO(tok), now, yield)
+	}
+}
+
+// IterStringNow is identical to IterString but uses the current system Unix timestamp (time.Now().Unix()).
+func (v *Verifier) IterStringNow(tok string) iter.Seq2[JSONProp, error] {
+	return func(yield func(JSONProp, error) bool) {
+		v.iterRun(stringToBytesRO(tok), time.Now().Unix(), yield)
+	}
+}
+
+// IterBearerStringNow parses an "Authorization: Bearer <token>" string header (case-insensitively
+// per RFC 7235 / RFC 6750) and returns an atomic claim iterator using the current system Unix timestamp.
+// If the Bearer prefix is missing or invalid, it yields ErrMissingBearer once and terminates.
+func (v *Verifier) IterBearerStringNow(authHeader string) iter.Seq2[JSONProp, error] {
+	return func(yield func(JSONProp, error) bool) {
+		v.iterBearerStringNow(authHeader, yield)
 	}
 }
 
