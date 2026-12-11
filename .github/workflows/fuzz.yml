@@ -23,24 +23,24 @@ jobs:
           cache: false
 
       - name: Fuzz Root Verifier (5m)
-        run: go test -fuzz=FuzzVerify -fuzztime=5m .
+        run: go test -fuzz=^FuzzVerify$ -fuzztime=5m .
 
       - name: Fuzz v2 Verifier (5m)
         working-directory: ./v2
-        run: go test -fuzz=FuzzVerify -fuzztime=5m .
+        run: go test -fuzz=^FuzzVerify$ -fuzztime=5m .
 
       - name: Fuzz v2 Split Verifier (5m)
         working-directory: ./v2
-        run: go test -fuzz=FuzzVerifySplit -fuzztime=5m .
+        run: go test -fuzz=^FuzzVerifySplit$ -fuzztime=5m .
 
       - name: Fuzz v2 JWKS Parser (5m)
         working-directory: ./v2
-        run: go test -fuzz=FuzzParseJWKS -fuzztime=5m .
+        run: go test -fuzz=^FuzzParseJWKS$ -fuzztime=5m .
 
       - name: Fuzz v2 Header Validation (5m)
         working-directory: ./v2
-        run: go test -fuzz=FuzzHeaderValidation -fuzztime=5m .
+        run: go test -fuzz=^FuzzHeaderValidation$ -fuzztime=5m .
 
       - name: Fuzz v2 Scanner Differential (5m)
         working-directory: ./v2
-        run: go test -fuzz=FuzzScannerDifferential -fuzztime=5m .
+        run: go test -fuzz=^FuzzScannerDifferential$ -fuzztime=5m .
